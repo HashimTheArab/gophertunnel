@@ -109,8 +109,17 @@ type Policy struct {
 // each call, and an address is refused if they cannot be listed.
 func (p Policy) Check(addr netip.Addr) error {
 	original, addr := addr.WithZone(""), canonical(addr)
-	if !Public(addr) || containsAny(p.Deny, original) || containsAny(p.Deny, addr) || local(addr) {
+	if !Public(addr) || local(addr) {
 		return &BlockedError{Addr: addr}
+	}
+	for _, prefix := range p.Deny {
+		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+			// Dialers pass mapped destinations as IPv4, which a mapped prefix would never contain.
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+		}
+		if prefix.Contains(original) || prefix.Contains(addr) {
+			return &BlockedError{Addr: addr}
+		}
 	}
 	return nil
 }
