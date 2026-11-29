@@ -1229,6 +1229,24 @@ func TestNetherNetHTTPStatus(t *testing.T) {
 	}
 }
 
+// Status errors for a URL never show its credentials or query.
+func TestNetherNetHTTPStatusRedactsURL(t *testing.T) {
+	t.Parallel()
+	empty := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(empty.Close)
+	missing := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(missing.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	for _, server := range []*httptest.Server{empty, missing} {
+		_, err := (NetherNetHTTP{URL: "http://user:secret@" + server.Listener.Addr().String() + "?token=hidden"}).Status(ctx, "")
+		if err == nil || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "hidden") {
+			t.Fatalf("Status error = %v, want one without the URL's credentials or query", err)
+		}
+	}
+}
+
 // PingContext answers with Status as RakNet pong data and names a server without an endpoint.
 func TestNetherNetHTTPPingContext(t *testing.T) {
 	t.Parallel()
@@ -1279,6 +1297,21 @@ func TestAddressNetworkSelectCarriesProbeClientInfo(t *testing.T) {
 	}
 	if _, err := n.Status(t.Context(), ""); err != nil {
 		t.Fatalf("Status: %v", err)
+	}
+}
+
+// Status asks the endpoint Probes remembers instead of probing the address again.
+func TestAddressNetworkStatusReusesProbeAnswer(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answerStatus(w) }))
+	t.Cleanup(server.Close)
+	address := closedTCPAddress(t)
+	host, port := splitServerAddress(address)
+	probes := &ProbeCache{}
+	probes.store(probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}, server.URL, true)
+
+	if got, err := (AddressNetwork{Probes: probes}).Status(t.Context(), address); err != nil || got.ServerName != "server" {
+		t.Fatalf("Status = %+v, %v; want the remembered endpoint's status", got, err)
 	}
 }
 

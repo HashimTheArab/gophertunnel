@@ -362,8 +362,12 @@ func (n AddressNetwork) PingContext(ctx context.Context, address string) ([]byte
 		answers <- answer{pong, err}
 	}()
 	go func() {
-		pong, err := n.pingNetherNet(ctx, address)
-		answers <- answer{pong, err}
+		status, err := n.Status(ctx, address)
+		if err != nil {
+			answers <- answer{nil, err}
+			return
+		}
+		answers <- answer{status.RakNet(), nil}
 	}()
 	var errs []error
 	for range 2 {
@@ -381,29 +385,37 @@ func (n AddressNetwork) PingContext(ctx context.Context, address string) ([]byte
 // fails with the context's error instead.
 var ErrNoNetherNetEndpoint = errors.New("minecraft: no NetherNet HTTP signaling endpoint answered")
 
-// pingNetherNet returns the status the probed NetherNet endpoint answered with, as RakNet pong data.
-func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]byte, error) {
+// Status returns the status the NetherNet endpoint a probe of address finds answers with, sharing
+// answers with Select through Probes. It fails with ErrNoNetherNetEndpoint when no endpoint answers or
+// Probes remembers RakNet for the server.
+func (n AddressNetwork) Status(ctx context.Context, address string) (endpoint.Status, error) {
 	choice, body, probeClient, err := n.resolveProbe(ctx, address)
 	if err != nil {
-		return nil, err
+		return endpoint.Status{}, err
 	}
 	if probeClient == nil {
-		return nil, ErrNoNetherNetEndpoint
+		return endpoint.Status{}, ErrNoNetherNetEndpoint
 	}
-	status, err := endpointStatus(choice.entry.endpoint, body)
-	if err != nil {
-		return nil, err
-	}
-	return status.RakNet(), nil
+	return endpointStatus(choice.entry.endpoint, body)
 }
 
 // endpointStatus reads the status the endpoint at base answered its probe with.
 func endpointStatus(base string, body []byte) (endpoint.Status, error) {
 	status, err := parseProbeStatus(body)
 	if err != nil {
-		return status, fmt.Errorf("%s: read status: %w", base, err)
+		return status, fmt.Errorf("%s: read status: %w", redactEndpoint(base), err)
 	}
 	return status, nil
+}
+
+// redactEndpoint returns base without the user info and query that may carry credentials.
+func redactEndpoint(base string) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return "endpoint"
+	}
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	return u.String()
 }
 
 // parseProbeStatus reads the server status a NetherNet endpoint answers the probe with. An empty body
@@ -593,10 +605,10 @@ func probeEndpoint(ctx context.Context, client *http.Client, base string, probe 
 	}
 	_ = response.Body.Close()
 	if err != nil {
-		return nil, fmt.Errorf("%s: read body: %w", base, err)
+		return nil, fmt.Errorf("%s: read body: %w", redactEndpoint(base), err)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, fmt.Errorf("%s: status %d", base, response.StatusCode)
+		return nil, fmt.Errorf("%s: status %d", redactEndpoint(base), response.StatusCode)
 	}
 	return body, nil
 }
