@@ -133,6 +133,16 @@ func TestCheckRefusesHostAddresses(t *testing.T) {
 	}
 }
 
+// Denied and non-public addresses are refused without listing the host's interfaces.
+func TestCheckRejectsWithoutListingInterfaces(t *testing.T) {
+	deny := Policy{Deny: []netip.Prefix{netip.MustParsePrefix("203.0.114.0/24")}}
+	for _, addr := range []netip.Addr{netip.MustParseAddr("203.0.114.7"), netip.MustParseAddr("10.0.0.1")} {
+		if allocs := testing.AllocsPerRun(100, func() { _ = deny.Check(addr) }); allocs > 2 {
+			t.Errorf("Check(%s) made %v allocations", addr, allocs)
+		}
+	}
+}
+
 // A dialer with Control refuses a private destination, including one reached through a host name.
 func TestControlRefusesResolvedPrivateAddress(t *testing.T) {
 	dialer := &net.Dialer{Control: Policy{}.Control, Timeout: time.Second}

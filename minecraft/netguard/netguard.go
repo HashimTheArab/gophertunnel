@@ -109,7 +109,7 @@ type Policy struct {
 // each call, and an address is refused if they cannot be listed.
 func (p Policy) Check(addr netip.Addr) error {
 	original, addr := addr.WithZone(""), canonical(addr)
-	if !Public(addr) || local(addr) {
+	if !Public(addr) {
 		return &BlockedError{Addr: addr}
 	}
 	for _, prefix := range p.Deny {
@@ -120,6 +120,9 @@ func (p Policy) Check(addr netip.Addr) error {
 		if prefix.Contains(original) || prefix.Contains(addr) {
 			return &BlockedError{Addr: addr}
 		}
+	}
+	if local(addr) {
+		return &BlockedError{Addr: addr}
 	}
 	return nil
 }
