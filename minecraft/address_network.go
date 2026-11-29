@@ -397,6 +397,43 @@ func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]by
 	return status.RakNet(), nil
 }
 
+// Status returns the status of the NetherNet HTTP signaling endpoint for address, asking the one
+// Probes remembers first, as Select does, and storing one it finds. It ignores a remembered RakNet
+// answer and stores none, and forgets a remembered endpoint that fails, so a server that was down
+// is probed afresh on the next call.
+func (n AddressNetwork) Status(ctx context.Context, address string) (endpoint.Status, error) {
+	info := n.probeClientInfo()
+	host, port := splitServerAddress(address)
+	choice := rememberedChoice(n.Probes, host, port, info)
+	remembered := choice.entry != nil && !choice.rakNet()
+	batches := probeBatches(host, port)
+	if remembered {
+		batches = [][]string{{choice.entry.endpoint}}
+	}
+	client := probeHTTPClient(n.HTTPClient)
+	probeClient := endpoint.ClientConfig{HTTPClient: client, Logger: n.NetherNet.Log, ClientInfo: info}.New()
+	found, body, hasStatus, err := n.probe(ctx, client, batches, probeClient)
+	if err == nil {
+		var status endpoint.Status
+		if status, err = endpointStatus(found, body); err == nil {
+			if !remembered || !choice.entry.status {
+				n.Probes.store(choice.key, found, hasStatus)
+			}
+			return status, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return endpoint.Status{}, ctx.Err()
+	}
+	if remembered {
+		choice.replace(nil)
+	}
+	if errors.Is(err, errNoStatus) || errors.Is(err, errNotStatus) {
+		return endpoint.Status{}, err
+	}
+	return endpoint.Status{}, ErrNoNetherNetEndpoint
+}
+
 // endpointStatus reads the status the endpoint at base answered its probe with.
 func endpointStatus(base string, body []byte) (endpoint.Status, error) {
 	status, err := parseProbeStatus(body)
