@@ -120,9 +120,11 @@ func TestCheckRefusesHostAddresses(t *testing.T) {
 	if deny.Check(netip.MustParseAddr("203.0.114.7")) == nil || deny.Check(netip.MustParseAddr("::ffff:203.0.114.7")) == nil {
 		t.Error("Check allowed a denied address")
 	}
-	mapped := Policy{Deny: []netip.Prefix{netip.MustParsePrefix("::ffff:203.0.114.0/120")}}
-	if mapped.Check(netip.MustParseAddr("203.0.114.7")) == nil || mapped.Check(netip.MustParseAddr("::ffff:203.0.114.7")) == nil {
-		t.Error("Check allowed an address inside a denied IPv4-mapped prefix")
+	for _, p := range []string{"::ffff:203.0.114.0/120", "::ffff:0:0/95"} {
+		mapped := Policy{Deny: []netip.Prefix{netip.MustParsePrefix(p)}}
+		if mapped.Check(netip.MustParseAddr("203.0.114.7")) == nil || mapped.Check(netip.MustParseAddr("::ffff:203.0.114.7")) == nil {
+			t.Errorf("Check allowed an address inside denied IPv4-mapped prefix %s", p)
+		}
 	}
 	nat64 := Policy{Deny: []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}}
 	if nat64.Check(netip.MustParseAddr("64:ff9b::101:101")) == nil {

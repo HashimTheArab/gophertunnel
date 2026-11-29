@@ -112,12 +112,10 @@ func (p Policy) Check(addr netip.Addr) error {
 	if !Public(addr) {
 		return &BlockedError{Addr: addr}
 	}
+	// Dialers pass mapped destinations as IPv4, so a mapped Deny prefix of any length must see that form too.
+	mapped := netip.AddrFrom16(addr.As16())
 	for _, prefix := range p.Deny {
-		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
-			// Dialers pass mapped destinations as IPv4, which a mapped prefix would never contain.
-			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
-		}
-		if prefix.Contains(original) || prefix.Contains(addr) {
+		if prefix.Contains(original) || prefix.Contains(addr) || prefix.Contains(mapped) {
 			return &BlockedError{Addr: addr}
 		}
 	}
