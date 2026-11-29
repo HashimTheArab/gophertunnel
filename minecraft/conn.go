@@ -271,7 +271,7 @@ type Conn struct {
 	// ListenConfig.AcceptNewerProtocols.
 	acceptNewerProtocols bool
 	pool                 packet.Pool
-	// delay holds encoded batches for the send delay between enc and the network. See SetSendDelay.
+	// delay holds encoded batches for the PacketHold delay between enc and the network.
 	delay                delayWriter
 	enc                  *packet.Encoder
 	dec                  *packet.Decoder
@@ -330,17 +330,23 @@ type Conn struct {
 	readBatchLen  int
 	readDeadline  <-chan time.Time
 
-	// sendMu protects packet marshaling, writeObserver and the buffered packets and callbacks.
+	// sendMu protects packet marshaling, writeObserver, queueObserver and the buffered packets and callbacks.
 	sendMu sync.Mutex
 	// encMu serializes encoder state changes and batch submissions (enc.Encode).
 	// Lock order (when both are needed): encMu → sendMu.
-	encMu             sync.Mutex
+	encMu sync.Mutex
+	// holdMu serializes PacketHold rule changes. Lock order: holdMu → sendMu.
+	holdMu            sync.Mutex
 	writeObserver     WriteObserver
+	queueObserver     QueueObserver
 	bufferedObservers []packetCompletion
 	// bufferedSend holds marshaled packets until the next Flush.
 	bufferedSend      [][]byte
 	bufferedSendSpare [][]byte
-	hdr               *packet.Header
+	// holds are the PacketHolds set on the Conn and the packets they keep out of the pending batch.
+	// Guarded by sendMu.
+	holds packetHolds
+	hdr   *packet.Header
 
 	// readyToLogin is a bool indicating if the connection is ready to login. This is used to ensure that the client
 	// has received the relevant network settings before the login sequence starts.
@@ -652,7 +658,7 @@ const (
 	// flushBuffered appends packets to the pending batch and submits that entire batch before returning.
 	flushBuffered
 	// bypassBuffered submits packets as a separate batch before packets still in the pending buffer.
-	// It never overtakes a batch already submitted to the encoder, including one held by SendDelay.
+	// It never overtakes a batch already submitted to the encoder, including one a PacketHold delays.
 	bypassBuffered
 )
 
@@ -683,28 +689,51 @@ func (conn *Conn) SetWriteObserver(observer WriteObserver) {
 	conn.sendMu.Unlock()
 }
 
+// QueueObserver sees each outgoing logical packet the WriteObserver sees, under the same lock and rules,
+// and whether the manual PacketHold keeps it. For a held packet, the returned function runs when the hold
+// lets it go into the pending batch, and never if it is dropped while held; for any other packet it is
+// ignored. The pending batch is the order packets reach the transport, except that WritePacketDirect
+// sends its own batch first. Callbacks must not panic.
+type QueueObserver func(pk packet.Packet, held bool) (released func())
+
+// SetQueueObserver replaces the QueueObserver for future packet captures. Passing nil stops new
+// captures. Held packets already captured keep their release functions.
+func (conn *Conn) SetQueueObserver(observer QueueObserver) {
+	conn.sendMu.Lock()
+	conn.queueObserver = observer
+	conn.sendMu.Unlock()
+}
+
 // WritePacket marshals pk and appends it to the pending batch. The next Flush submits that batch,
-// respecting any configured SendDelay. The connection's WriteObserver observes the packet as usual.
+// respecting any PacketHold. The connection's WriteObserver observes the packet as usual.
 func (conn *Conn) WritePacket(pk packet.Packet) error {
-	return conn.writePackets(buffered, pk)
+	return conn.writePackets(buffered, false, pk)
+}
+
+// WritePacketSelectable writes pk as WritePacket does, and also shows it to a manual PacketHold whose
+// rule is SelectableOnly, which sees no other packets. A writer passing packets through for someone else
+// uses it to let a hold select among those packets alone.
+func (conn *Conn) WritePacketSelectable(pk packet.Packet) error {
+	return conn.writePackets(buffered, true, pk)
 }
 
 // WritePacketImmediate appends pks to the pending batch and submits the entire batch before returning.
-// It preserves the order of already buffered packets and respects any configured SendDelay.
+// It preserves the order of already buffered packets and respects any PacketHold.
 func (conn *Conn) WritePacketImmediate(pks ...packet.Packet) error {
-	return conn.writePackets(flushBuffered, pks...)
+	return conn.writePackets(flushBuffered, false, pks...)
 }
 
 // WritePacketDirect submits pks as a separate batch before packets still in the pending buffer.
-// It never overtakes a batch already submitted to the encoder, including one held by SendDelay.
+// It never overtakes a batch already submitted to the encoder, including one a PacketHold delays.
 // Use it only when ordering relative to packets still buffered does not matter.
 func (conn *Conn) WritePacketDirect(pks ...packet.Packet) error {
-	return conn.writePackets(bypassBuffered, pks...)
+	return conn.writePackets(bypassBuffered, false, pks...)
 }
 
-// writePackets marshals packets and queues or submits them according to mode. A successful buffered or
-// delayed write means the packets were accepted for sending, not that they reached the transport or peer.
-func (conn *Conn) writePackets(mode sendMode, pks ...packet.Packet) error {
+// writePackets marshals packets and queues or submits them according to mode. Selectable packets are
+// shown to SelectableOnly holds. A successful buffered or delayed write means the packets were accepted
+// for sending, not that they reached the transport or peer.
+func (conn *Conn) writePackets(mode sendMode, selectable bool, pks ...packet.Packet) error {
 	if conn.ctx == nil {
 		return net.ErrClosed
 	}
@@ -723,12 +752,12 @@ func (conn *Conn) writePackets(mode sendMode, pks ...packet.Packet) error {
 		var stackBuf [4][]byte
 		batch := stackBuf[:0]
 		var observers []packetCompletion
-		if err := conn.queuePackets(&batch, &observers, pks...); err != nil {
+		if err := conn.queuePackets(&batch, &observers, selectable, pks...); err != nil {
 			return err
 		}
 		return conn.encodeBatch(batch, observers, "write packet")
 	}
-	if err := conn.queuePackets(&conn.bufferedSend, &conn.bufferedObservers, pks...); err != nil {
+	if err := conn.queuePackets(&conn.bufferedSend, &conn.bufferedObservers, selectable, pks...); err != nil {
 		return err
 	}
 	if mode == flushBuffered {
@@ -739,22 +768,23 @@ func (conn *Conn) writePackets(mode sendMode, pks ...packet.Packet) error {
 
 // queuePackets serializes packet marshaling and observation, rejecting writes if shutdown began while
 // the caller waited for an encoder or packet write lock.
-func (conn *Conn) queuePackets(dst *[][]byte, observers *[]packetCompletion, pks ...packet.Packet) error {
+func (conn *Conn) queuePackets(dst *[][]byte, observers *[]packetCompletion, selectable bool, pks ...packet.Packet) error {
 	conn.sendMu.Lock()
 	defer conn.sendMu.Unlock()
 	if conn.ctx.Err() != nil {
 		return conn.closeErr("write packet")
 	}
-	conn.encodePacketsTo(dst, observers, pks...)
+	conn.encodePacketsTo(dst, observers, selectable, pks...)
 	return nil
 }
 
 // encodePacketsTo marshals the provided packet (including header) into one or more byte slices,
 // accounting for protocol conversions and invoking packetFunc callbacks. The resulting byte slices are
-// appended to dst. The appended slices are copies safe to retain beyond the call. Each logical packet
-// that produces bytes is observed once, and its optional completion is appended to observers. The caller
-// holds sendMu, so captures and buffered packet order cannot race.
-func (conn *Conn) encodePacketsTo(dst *[][]byte, observers *[]packetCompletion, pks ...packet.Packet) {
+// appended to dst, or kept back while a manual PacketHold keeps the packet. The appended slices are
+// copies safe to retain beyond the call. Each logical packet that produces bytes is observed once, and
+// its optional completion is appended to observers. The caller holds sendMu, so captures and buffered
+// packet order cannot race.
+func (conn *Conn) encodePacketsTo(dst *[][]byte, observers *[]packetCompletion, selectable bool, pks ...packet.Packet) {
 	buf := internal.BufferPool.Get().(*bytes.Buffer)
 	defer func() {
 		// Reset the buffer, so we can return it to the buffer pool safely.
@@ -763,7 +793,18 @@ func (conn *Conn) encodePacketsTo(dst *[][]byte, observers *[]packetCompletion, 
 	}()
 
 	for _, pk := range pks {
-		before := len(*dst)
+		decision := conn.selectLocked(pk, selectable)
+		if decision == PacketHoldRelease {
+			// What the hold keeps joins the pending batch before pk is queued.
+			conn.releaseHeldLocked()
+		}
+		held := decision == PacketHoldKeep
+		target := dst
+		if held {
+			conn.holds.scratch = conn.holds.scratch[:0]
+			target = &conn.holds.scratch
+		}
+		before := len(*target)
 		if registry, ok := pk.(*packet.ItemRegistry); ok {
 			// A relaying listener learns the shield ID from the registry it forwards, as it sends no StartGame of its own.
 			conn.observeShield(registry.Items)
@@ -774,12 +815,22 @@ func (conn *Conn) encodePacketsTo(dst *[][]byte, observers *[]packetCompletion, 
 			if conn.observes(conn.hdr.PacketID) {
 				conn.observe(*conn.hdr, buf.Bytes()[l:], conn.LocalAddr(), conn.RemoteAddr())
 			}
-			*dst = append(*dst, append([]byte(nil), buf.Bytes()...))
+			*target = append(*target, append([]byte(nil), buf.Bytes()...))
 		}
-		if conn.writeObserver != nil && len(*dst) != before {
+		if len(*target) == before {
+			continue
+		}
+		if held {
+			conn.parkLocked(pk)
+			continue
+		}
+		if conn.writeObserver != nil {
 			if sent := conn.writeObserver(pk); sent != nil {
-				*observers = append(*observers, packetCompletion{after: len(*dst), sent: sent})
+				*observers = append(*observers, packetCompletion{after: len(*target), sent: sent})
 			}
+		}
+		if conn.queueObserver != nil {
+			conn.queueObserver(pk, false)
 		}
 	}
 }
@@ -1138,7 +1189,7 @@ func (conn *Conn) Read(b []byte) (n int, err error) {
 }
 
 // Flush submits the currently buffered packets to the batch encoder. Encoded batches still wait for any
-// configured SendDelay before reaching the transport; Flush does not bypass that delay. It returns
+// PacketHold delay before reaching the transport; Flush does not bypass that delay. It returns
 // any earlier send failure, even when no packets are buffered.
 func (conn *Conn) Flush() error {
 	if conn.ctx == nil {
@@ -2739,6 +2790,7 @@ func StartGameFromGameData(data GameData) *packet.StartGame {
 		PlatformBroadcastMode:        data.PlatformBroadcastMode,
 		ServerAuthoritativeInventory: data.ServerAuthoritativeInventory,
 		PlayerPermissions:            data.PlayerPermissions,
+		ServerChunkTickRadius:        data.ServerChunkTickRadius,
 		ChatRestrictionLevel:         data.ChatRestrictionLevel,
 		DisablePlayerInteractions:    data.DisablePlayerInteractions,
 		ClientSideGeneration:         data.ClientSideGeneration,
@@ -2781,6 +2833,7 @@ func GameDataFromStartGame(pk *packet.StartGame) GameData {
 		PlatformBroadcastMode:        pk.PlatformBroadcastMode,
 		ServerAuthoritativeInventory: pk.ServerAuthoritativeInventory,
 		PlayerPermissions:            pk.PlayerPermissions,
+		ServerChunkTickRadius:        pk.ServerChunkTickRadius,
 		ChatRestrictionLevel:         pk.ChatRestrictionLevel,
 		DisablePlayerInteractions:    pk.DisablePlayerInteractions,
 		ClientSideGeneration:         pk.ClientSideGeneration,
@@ -3002,6 +3055,7 @@ func (conn *Conn) close(cause error) error {
 			}
 			conn.gracefulCloseErr = errors.Join(conn.gracefulCloseErr, conn.release(cause, true))
 		}()
+		conn.closeHold()
 		conn.gracefulCloseErr = conn.Flush()
 		if conn.ctx != nil && conn.ctx.Err() != nil {
 			return
@@ -3032,6 +3086,7 @@ func (conn *Conn) release(cause error, closeTransport bool) error {
 	conn.abortOnce.Do(func() {
 		conn.cancel(cause)
 		conn.delay.drop()
+		conn.dropHeld()
 		if closeTransport && conn.conn != nil {
 			conn.abortErr = conn.conn.Close()
 		}
