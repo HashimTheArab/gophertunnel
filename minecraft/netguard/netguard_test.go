@@ -126,6 +126,9 @@ func TestCheckRefusesHostAddresses(t *testing.T) {
 			t.Errorf("Check allowed an address inside denied IPv4-mapped prefix %s", p)
 		}
 	}
+	if err := (Policy{Deny: []netip.Prefix{netip.MustParsePrefix("::/0")}}).Check(netip.MustParseAddr("203.0.114.7")); err != nil {
+		t.Errorf("an IPv6-only Deny prefix refused native IPv4: %v", err)
+	}
 	nat64 := Policy{Deny: []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}}
 	if nat64.Check(netip.MustParseAddr("64:ff9b::101:101")) == nil {
 		t.Error("Check allowed an address inside a denied IPv6 prefix")
