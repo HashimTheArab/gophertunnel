@@ -101,7 +101,8 @@ func containsAny(prefixes []netip.Prefix, addr netip.Addr) bool {
 // zero value is ready to use.
 type Policy struct {
 	// Deny lists more refused ranges, for host addresses no local interface holds: a 1:1 NAT public
-	// address, the host seen from a bridged container, or other cluster nodes.
+	// address, the host seen from a bridged container, or other cluster nodes. An IPv4-mapped prefix
+	// covers native IPv4 only at /96 or longer; a shorter one is an IPv6 range.
 	Deny []netip.Prefix
 }
 
@@ -112,11 +113,12 @@ func (p Policy) Check(addr netip.Addr) error {
 	if !Public(addr) {
 		return &BlockedError{Addr: addr}
 	}
-	// Dialers pass mapped destinations as IPv4, so a prefix written IPv4-mapped also sees that form.
-	// Other IPv6 prefixes, such as ::/0, must not catch native IPv4.
-	mapped := netip.AddrFrom16(addr.As16())
 	for _, prefix := range p.Deny {
-		if prefix.Contains(original) || prefix.Contains(addr) || prefix.Addr().Is4In6() && prefix.Contains(mapped) {
+		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+			// Dialers pass mapped destinations as IPv4, which a mapped prefix would never contain.
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+		}
+		if prefix.Contains(original) || prefix.Contains(addr) {
 			return &BlockedError{Addr: addr}
 		}
 	}
