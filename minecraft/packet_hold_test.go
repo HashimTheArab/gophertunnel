@@ -581,7 +581,7 @@ func TestPacketHold_ReleasedPacketWaitsTheDelayBehindPacketsLetThrough(t *testin
 		t.Fatalf("Set: %v", err)
 	}
 	const d = 150 * time.Millisecond
-	if err := delay.Set(PacketHoldRule{Delay: d}); err != nil {
+	if err := delay.SetDelay(d); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	writeAll(t, conn, 700)
@@ -608,32 +608,37 @@ func TestPacketHold_ReleasedPacketWaitsTheDelayBehindPacketsLetThrough(t *testin
 	}
 }
 
-func TestPacketHold_SetRejectsARuleThatDelaysAndSelects(t *testing.T) {
-	conn, _ := newSendDelayConn(t)
-	if err := conn.NewPacketHold().Set(PacketHoldRule{Select: holdIDs(700), Delay: time.Second}); err == nil {
-		t.Fatal("Set accepted a rule that both delays and selects")
-	}
-}
-
 // A Conn has one manual and one delay hold; a hold that stops frees its place.
 func TestPacketHold_SetRefusesASecondHoldOfTheSameKind(t *testing.T) {
 	conn, _ := newSendDelayConn(t)
-	for _, rule := range []PacketHoldRule{{Select: holdIDs(700)}, {Delay: time.Millisecond}} {
+	manual := func(h *PacketHold, on bool) error {
+		if on {
+			return h.Set(PacketHoldRule{Select: holdIDs(700)})
+		}
+		return h.Set(PacketHoldRule{})
+	}
+	delay := func(h *PacketHold, on bool) error {
+		if on {
+			return h.SetDelay(time.Millisecond)
+		}
+		return h.SetDelay(0)
+	}
+	for name, set := range map[string]func(*PacketHold, bool) error{"manual": manual, "delay": delay} {
 		first, second := conn.NewPacketHold(), conn.NewPacketHold()
-		if err := first.Set(rule); err != nil {
-			t.Fatalf("Set: %v", err)
+		if err := set(first, true); err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
-		if err := second.Set(rule); !errors.Is(err, ErrPacketHoldInUse) {
-			t.Fatalf("second Set(%+v) = %v, want ErrPacketHoldInUse", rule, err)
+		if err := set(second, true); !errors.Is(err, ErrPacketHoldInUse) {
+			t.Fatalf("second %s = %v, want ErrPacketHoldInUse", name, err)
 		}
-		if err := first.Set(PacketHoldRule{}); err != nil {
-			t.Fatalf("Set(zero): %v", err)
+		if err := set(first, false); err != nil {
+			t.Fatalf("stopping %s: %v", name, err)
 		}
-		if err := second.Set(rule); err != nil {
-			t.Fatalf("Set after the first hold stopped: %v", err)
+		if err := set(second, true); err != nil {
+			t.Fatalf("%s after the first hold stopped: %v", name, err)
 		}
-		if err := second.Set(PacketHoldRule{}); err != nil {
-			t.Fatalf("Set(zero): %v", err)
+		if err := set(second, false); err != nil {
+			t.Fatalf("stopping %s: %v", name, err)
 		}
 	}
 }
@@ -643,8 +648,8 @@ func TestPacketHold_NilHoldsNothing(t *testing.T) {
 	if err := hold.Set(PacketHoldRule{Select: holdIDs(700)}); err != nil {
 		t.Fatalf("Set on nil = %v, want nil", err)
 	}
-	if err := hold.Set(PacketHoldRule{Select: holdIDs(700), Delay: time.Second}); err != nil {
-		t.Fatalf("Set on nil with a rule a hold rejects = %v, want nil", err)
+	if err := hold.SetDelay(time.Second); err != nil {
+		t.Fatalf("SetDelay on nil = %v, want nil", err)
 	}
 	if err := hold.Release(); err != nil {
 		t.Fatalf("Release on nil = %v, want nil", err)
@@ -662,8 +667,11 @@ func TestPacketHold_SwitchingToADelayDelaysWhatItReleases(t *testing.T) {
 	writeAll(t, conn, 700)
 	const d = 150 * time.Millisecond
 	start := time.Now()
-	if err := hold.Set(PacketHoldRule{Delay: d}); err != nil {
-		t.Fatalf("Set: %v", err)
+	if err := hold.SetDelay(d); err != nil {
+		t.Fatalf("SetDelay: %v", err)
+	}
+	if err := hold.Set(PacketHoldRule{}); err != nil {
+		t.Fatalf("Set(zero): %v", err)
 	}
 	mustFlush(t, conn)
 	expectSent(t, ids, 700, 2*time.Second)

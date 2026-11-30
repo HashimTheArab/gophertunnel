@@ -94,7 +94,7 @@ func BenchmarkConn_WritePacketHeld(b *testing.B) {
 				}
 			}
 			if mode.delay {
-				if err := conn.NewPacketHold().Set(PacketHoldRule{Delay: time.Hour}); err != nil {
+				if err := conn.NewPacketHold().SetDelay(time.Hour); err != nil {
 					b.Fatal(err)
 				}
 			}
