@@ -115,7 +115,7 @@ func (e *TransportError) Unwrap() error { return e.Err }
 // Select returns the network to dial address with: RakNet, or NetherNet bound to the endpoint
 // that answered the probe. It fails only when ctx ends first.
 func (n AddressNetwork) Select(ctx context.Context, address string) (Network, error) {
-	choice, _, probeClient, err := n.resolveProbe(ctx, address)
+	choice, _, probeClient, err := n.resolveProbe(ctx, address, false)
 	if err != nil {
 		return nil, err
 	}
@@ -127,12 +127,16 @@ func (n AddressNetwork) Select(ctx context.Context, address string) (Network, er
 
 // resolveProbe returns the answer Select dials by: the one Probes remembers, asked again first, or a
 // fresh probe it stores, with the body and the client whose network ID the offer must reuse.
-func (n AddressNetwork) resolveProbe(ctx context.Context, address string) (choice probeChoice, body []byte, probeClient *endpoint.Client, err error) {
+// statusOnly ignores a remembered RakNet answer and, on failure, forgets the answer instead of storing RakNet.
+func (n AddressNetwork) resolveProbe(ctx context.Context, address string, statusOnly bool) (choice probeChoice, body []byte, probeClient *endpoint.Client, err error) {
 	info := n.probeClientInfo()
 	host, port := splitServerAddress(address)
 	choice = rememberedChoice(n.Probes, host, port, info)
 	if choice.rakNet() {
-		return choice, nil, nil, nil
+		if !statusOnly {
+			return choice, nil, nil, nil
+		}
+		choice.entry = nil
 	}
 	batches := probeBatches(host, port)
 	if choice.entry != nil {
@@ -153,6 +157,9 @@ func (n AddressNetwork) resolveProbe(ctx context.Context, address string) (choic
 	if err != nil {
 		if ctx.Err() != nil {
 			return choice, nil, nil, ctx.Err()
+		}
+		if statusOnly {
+			return choice.replace(nil), nil, nil, nil
 		}
 		if choice.entry == nil {
 			choice.entry = n.Probes.store(choice.key, "", false)
@@ -383,7 +390,7 @@ var ErrNoNetherNetEndpoint = errors.New("minecraft: no NetherNet HTTP signaling 
 
 // pingNetherNet returns the status the probed NetherNet endpoint answered with, as RakNet pong data.
 func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]byte, error) {
-	choice, body, probeClient, err := n.resolveProbe(ctx, address)
+	choice, body, probeClient, err := n.resolveProbe(ctx, address, false)
 	if err != nil {
 		return nil, err
 	}
@@ -397,41 +404,18 @@ func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]by
 	return status.RakNet(), nil
 }
 
-// Status returns the status of the NetherNet HTTP signaling endpoint for address, asking the one
-// Probes remembers first, as Select does, and storing one it finds. It ignores a remembered RakNet
-// answer and stores none, and forgets a remembered endpoint that fails, so a server that was down
-// is probed afresh on the next call.
+// Status returns the status of the NetherNet HTTP signaling endpoint for address, found as Select
+// finds it, except that it ignores a remembered RakNet answer, stores none and forgets a remembered
+// endpoint that fails, so a server that was down is probed afresh on the next call.
 func (n AddressNetwork) Status(ctx context.Context, address string) (endpoint.Status, error) {
-	info := n.probeClientInfo()
-	host, port := splitServerAddress(address)
-	choice := rememberedChoice(n.Probes, host, port, info)
-	remembered := choice.entry != nil && !choice.rakNet()
-	batches := probeBatches(host, port)
-	if remembered {
-		batches = [][]string{{choice.entry.endpoint}}
-	}
-	client := probeHTTPClient(n.HTTPClient)
-	probeClient := endpoint.ClientConfig{HTTPClient: client, Logger: n.NetherNet.Log, ClientInfo: info}.New()
-	found, body, hasStatus, err := n.probe(ctx, client, batches, probeClient)
-	if err == nil {
-		var status endpoint.Status
-		if status, err = endpointStatus(found, body); err == nil {
-			if !remembered || !choice.entry.status {
-				n.Probes.store(choice.key, found, hasStatus)
-			}
-			return status, nil
-		}
-	}
-	if ctx.Err() != nil {
-		return endpoint.Status{}, ctx.Err()
-	}
-	if remembered {
-		choice.replace(nil)
-	}
-	if errors.Is(err, errNoStatus) || errors.Is(err, errNotStatus) {
+	choice, body, probeClient, err := n.resolveProbe(ctx, address, true)
+	if err != nil {
 		return endpoint.Status{}, err
 	}
-	return endpoint.Status{}, ErrNoNetherNetEndpoint
+	if probeClient == nil {
+		return endpoint.Status{}, ErrNoNetherNetEndpoint
+	}
+	return endpointStatus(choice.entry.endpoint, body)
 }
 
 // endpointStatus reads the status the endpoint at base answered its probe with.
