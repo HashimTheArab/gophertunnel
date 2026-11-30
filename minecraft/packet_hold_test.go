@@ -623,8 +623,8 @@ func TestPacketHold_SetRefusesASecondHoldOfTheSameKind(t *testing.T) {
 		if err := first.Set(rule); err != nil {
 			t.Fatalf("Set: %v", err)
 		}
-		if err := second.Set(rule); !errors.Is(err, errHoldInUse) {
-			t.Fatalf("second Set(%+v) = %v, want errHoldInUse", rule, err)
+		if err := second.Set(rule); !errors.Is(err, ErrPacketHoldInUse) {
+			t.Fatalf("second Set(%+v) = %v, want ErrPacketHoldInUse", rule, err)
 		}
 		if err := first.Set(PacketHoldRule{}); err != nil {
 			t.Fatalf("Set(zero): %v", err)

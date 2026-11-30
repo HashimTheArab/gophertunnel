@@ -29,8 +29,9 @@ const (
 	PacketHoldRelease
 )
 
-// errHoldInUse is returned by PacketHold.Set when another hold on the Conn already holds the same way.
-var errHoldInUse = errors.New("minecraft: another packet hold on this connection already holds this way")
+// ErrPacketHoldInUse is returned by PacketHold.Set when another hold on the Conn already holds the same way.
+// The Conn itself is unaffected.
+var ErrPacketHoldInUse = errors.New("minecraft: another packet hold on this connection already holds this way")
 
 // PacketHoldRule configures a PacketHold. The zero rule holds nothing.
 //
@@ -100,7 +101,7 @@ func (h *PacketHold) Set(rule PacketHoldRule) error {
 	}
 	if rule.manual() && holds.manual != nil && holds.manual != h || rule.Delay > 0 && holds.delayed != nil && holds.delayed != h {
 		conn.sendMu.Unlock()
-		return errHoldInUse
+		return ErrPacketHoldInUse
 	}
 	oldDelay := h.rule.Delay
 	conn.sendMu.Unlock()
