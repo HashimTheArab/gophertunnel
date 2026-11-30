@@ -29,27 +29,24 @@ const (
 	PacketHoldRelease
 )
 
-// ErrPacketHoldInUse is returned by PacketHold.Set when another hold on the Conn already holds the same way.
-// The Conn itself is unaffected.
+// ErrPacketHoldInUse is returned by PacketHold.Set and SetDelay when another hold on the Conn already holds
+// the same way. The Conn itself is unaffected.
 var ErrPacketHoldInUse = errors.New("minecraft: another packet hold on this connection already holds this way")
 
-// PacketHoldRule configures a PacketHold. The zero rule holds nothing.
+// PacketHoldRule configures a PacketHold's manual hold. The zero rule keeps nothing.
 //
-// A rule with a Select is manual: each packet written afterwards that Select keeps waits, marshaled
-// exactly as it would be sent, until the hold lets go of it, while every other packet goes on as usual, so
-// held packets end up behind packets written after them. A rule with a Delay holds every packet the Conn
-// sends, raw writes included, for Delay after the flush that submits it, in the order it was sent.
+// Each packet written afterwards that Select keeps waits, marshaled exactly as it would be sent, until the
+// hold lets go of it, while every other packet goes on as usual, so held packets end up behind packets
+// written after them.
 type PacketHoldRule struct {
-	// Select chooses what a manual hold keeps.
+	// Select chooses what the hold keeps.
 	Select PacketSelector
-	// Limit lets go of everything a manual hold keeps once it keeps Limit packets, and holding continues.
-	// A limit below one is treated as one.
+	// Limit lets go of everything the hold keeps once it keeps Limit packets, and holding continues. A
+	// limit below one is treated as one.
 	Limit int
 	// SelectableOnly shows Select only the packets written with WritePacketSelectable. Every other packet
 	// goes on as if Select let it through.
 	SelectableOnly bool
-	// Delay adds latency to everything the Conn sends. It cannot be combined with a manual rule.
-	Delay time.Duration
 }
 
 // manual reports whether the rule keeps selected packets until they are let go of.
@@ -58,85 +55,88 @@ func (r PacketHoldRule) manual() bool { return r.Select != nil }
 // limit is the number of packets a manual hold keeps before it lets go of all of them.
 func (r PacketHoldRule) limit() int { return max(r.Limit, 1) }
 
-// PacketHold holds packets written to the Conn that created it according to its rule. A Conn has at most
-// one manual hold and one delay hold at a time. Packets the manual hold lets go of join the pending batch
-// and then wait for the Delay like any other, counted from the flush that submits them. The WriteObserver
-// completes a held packet once it reaches the transport. Close sends what is held and Abort drops it.
+// PacketHold holds packets written to the Conn that created it: its rule keeps what it selects until the
+// hold lets go of it, and its delay holds everything the Conn sends. A Conn has at most one manual hold and
+// one delaying hold at a time. Packets the manual hold lets go of join the pending batch and then wait for
+// the delay like any other, counted from the flush that submits them. The WriteObserver completes a held
+// packet once it reaches the transport. Close sends what is held and Abort drops it.
 //
 // A PacketHold is safe for concurrent use. A nil *PacketHold holds nothing, so a stand-in for a Conn that
 // cannot hold packets can return one.
 type PacketHold struct {
-	conn *Conn
-	rule PacketHoldRule // guarded by conn.sendMu
+	conn  *Conn
+	rule  PacketHoldRule // guarded by conn.sendMu
+	delay time.Duration  // guarded by conn.delayMu
 }
 
-// NewPacketHold returns a hold on conn that holds nothing until its rule is set.
+// NewPacketHold returns a hold on conn that holds nothing until its rule or delay is set.
 func (conn *Conn) NewPacketHold() *PacketHold {
 	return &PacketHold{conn: conn}
 }
 
-// Set replaces the hold's rule. Packets the hold keeps stay held while the new rule is manual and under
-// its limit, and are let go of otherwise. Packets let go of are queued behind the pending batch: Set never
-// flushes, so its caller decides where the batch ends. A lower Delay applies to what is sent afterwards.
-// It returns an error if another hold on the Conn already holds the same way, any failure sending delayed
-// packets when the Delay changes, and net.ErrClosed once the Conn shuts down.
+// Set replaces the hold's manual rule. Packets the hold keeps stay held while the new rule is manual and
+// under its limit, and are let go of otherwise. Packets let go of are queued behind the pending batch: Set
+// never flushes, so its caller decides where the batch ends. It returns ErrPacketHoldInUse if another hold
+// on the Conn already holds manually, and net.ErrClosed once the Conn shuts down.
 func (h *PacketHold) Set(rule PacketHoldRule) error {
 	if h == nil {
 		return nil
 	}
-	rule.Delay = max(rule.Delay, 0)
-	if rule.Delay > 0 && (rule.manual() || rule.Limit != 0 || rule.SelectableOnly) {
-		return errors.New("minecraft: a packet hold rule cannot both delay and select packets")
-	}
 	conn := h.conn
-	// holdMu keeps the delay published below current until the rule is applied.
-	conn.holdMu.Lock()
-	defer conn.holdMu.Unlock()
-	conn.sendMu.Lock()
-	holds := &conn.holds
-	if conn.closedLocked() {
-		holds.close()
-		conn.sendMu.Unlock()
-		return net.ErrClosed
-	}
-	if rule.manual() && holds.manual != nil && holds.manual != h || rule.Delay > 0 && holds.delayed != nil && holds.delayed != h {
-		conn.sendMu.Unlock()
-		return ErrPacketHoldInUse
-	}
-	oldDelay := h.rule.Delay
-	conn.sendMu.Unlock()
-	var err error
-	if rule.Delay != oldDelay {
-		// Published before the rule applies, so a racing Flush never submits what the rule lets go of under
-		// the old delay. Publishing can write to the transport, so it runs without sendMu.
-		err = conn.delay.set(rule.Delay)
-	}
-
 	conn.sendMu.Lock()
 	defer conn.sendMu.Unlock()
-	if conn.closedLocked() {
-		holds.close()
-		return errors.Join(err, net.ErrClosed)
+	wasManual := conn.holds.manual == h
+	if err := h.claimLocked(&conn.holds.manual, rule.manual()); err != nil {
+		return err
 	}
-	wasManual := holds.manual == h
 	h.rule = rule
-	holds.manual = claim(holds.manual, h, rule.manual())
-	holds.delayed = claim(holds.delayed, h, rule.Delay > 0)
-	if wasManual && (!rule.manual() || len(holds.parked) >= rule.limit()) {
+	if wasManual && (!rule.manual() || len(conn.holds.parked) >= rule.limit()) {
 		conn.releaseHeldLocked()
 	}
-	return err
+	return nil
 }
 
-// claim returns who holds a slot owned by owner once h does, or does not, use it.
-func claim(owner, h *PacketHold, uses bool) *PacketHold {
-	if uses {
-		return h
-	}
-	if owner == h {
+// SetDelay holds everything the Conn sends, raw writes included, for delay after the flush that submits
+// it, in the order it was sent. A lower delay applies to what is sent afterwards, and zero sends
+// everything delayed now. It returns ErrPacketHoldInUse if another hold on the Conn already delays, any
+// failure sending delayed packets, and net.ErrClosed once the Conn shuts down.
+func (h *PacketHold) SetDelay(delay time.Duration) error {
+	if h == nil {
 		return nil
 	}
-	return owner
+	delay = max(delay, 0)
+	conn := h.conn
+	conn.delayMu.Lock()
+	defer conn.delayMu.Unlock()
+	conn.sendMu.Lock()
+	err := h.claimLocked(&conn.holds.delayed, delay > 0)
+	conn.sendMu.Unlock()
+	if err != nil || delay == h.delay {
+		return err
+	}
+	h.delay = delay
+	// Publishing can write to the transport, so it runs without sendMu.
+	err = conn.delay.set(delay)
+	conn.sendMu.Lock()
+	defer conn.sendMu.Unlock()
+	return errors.Join(err, h.claimLocked(&conn.holds.delayed, delay > 0))
+}
+
+// claimLocked makes h hold slot while it uses it, and frees slot once it stops. It returns net.ErrClosed
+// once the Conn shuts down, and ErrPacketHoldInUse if another hold holds slot. The caller holds sendMu.
+func (h *PacketHold) claimLocked(slot **PacketHold, uses bool) error {
+	switch {
+	case h.conn.closedLocked():
+		h.conn.holds.close()
+		return net.ErrClosed
+	case uses && *slot != nil && *slot != h:
+		return ErrPacketHoldInUse
+	case uses:
+		*slot = h
+	case *slot == h:
+		*slot = nil
+	}
+	return nil
 }
 
 // Release lets go of everything the hold keeps and keeps holding, like PacketHoldRelease. The packets it
@@ -176,7 +176,7 @@ func (h *PacketHold) Discard() {
 // packetHolds is a Conn's holds and the packets its manual hold keeps. The connection's sendMu guards it.
 type packetHolds struct {
 	manual  *PacketHold    // the hold with a manual rule, if any
-	delayed *PacketHold    // the hold with a Delay, if any
+	delayed *PacketHold    // the hold with a delay, if any
 	parked  []parkedPacket // packets the manual hold keeps, in write order
 	scratch [][]byte       // wire packets of the logical packet being held
 	closed  bool           // set once the Conn shuts down; a closed Conn holds nothing
