@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"sync"
@@ -189,6 +190,14 @@ func refreshDiscovery(ctx context.Context, client *http.Client, requestURL strin
 	}
 	if err == nil && ok && len(d.ServiceEnvironments) == 0 {
 		err = errors.New("minecraft/service: refreshed discovery lists no services")
+	}
+	if err == nil && ok {
+		// A refresh keeps the cached entries it omits, so a partial answer cannot take a service away.
+		for name, envs := range cached.d.ServiceEnvironments {
+			merged := maps.Clone(envs)
+			maps.Copy(merged, d.ServiceEnvironments[name])
+			d.ServiceEnvironments[name] = merged
+		}
 	}
 	if err == nil {
 		d.Fetched = start

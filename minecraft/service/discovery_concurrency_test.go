@@ -356,3 +356,32 @@ func TestEmptyFirstDiscoveryIsFetchedAgainSoon(t *testing.T) {
 		}
 	})
 }
+
+// A refresh that omits a service keeps the cached entry for it.
+func TestPartialRefreshKeepsOmittedServices(t *testing.T) {
+	isolateDiscoveryCache(t)
+	synctest.Test(t, func(t *testing.T) {
+		reply := `{"result":{"serviceEnvironments":{"auth":{"prod":{"serviceUri":"https://old.test","issuer":"https://old.test"}},"store":{"prod":{}}}}}`
+		ctx := auth.WithContextClient(context.Background(), &http.Client{Transport: discoveryTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(reply))}, nil
+		})})
+		if _, err := Discover(ctx, t.Name(), "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		reply = `{"result":{"serviceEnvironments":{"store":{"prod":{"moved":true}}}}}`
+		time.Sleep(discoveryTTL)
+		first, _ := Discover(ctx, t.Name(), "1.0.0")
+		synctest.Wait()
+		d, err := Discover(ctx, t.Name(), "1.0.0")
+		if err != nil || d == first {
+			t.Fatalf("refresh not stored: err = %v", err)
+		}
+		if got := string(d.ServiceEnvironments["store"]["prod"]); got != `{"moved":true}` {
+			t.Fatalf("store = %s, want the refreshed entry", got)
+		}
+		var env AuthorizationEnvironment
+		if err := d.Environment(&env); err != nil || env.ServiceURI == nil || env.ServiceURI.Host != "old.test" {
+			t.Fatalf("auth after a partial refresh: %v, %v; want the cached entry", env.ServiceURI, err)
+		}
+	})
+}
