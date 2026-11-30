@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -248,8 +249,11 @@ func (e StringEnum[T]) Marshal(r IO, x *T) {
 	if i := uint64(*x); i < uint64(len(e.names)) {
 		name = e.names[i]
 	}
-	if name == "" {
-		name = fmt.Sprint(*x) // Names are never numbers, so the error shows the value.
+	// Names are never numbers, so an unnamed value fails and the error shows it.
+	if name == "" && *x < 0 {
+		name = strconv.FormatInt(int64(*x), 10)
+	} else if name == "" {
+		name = strconv.FormatUint(uint64(*x), 10)
 	}
 	r.String(&name)
 	v, ok := e.values[name]
