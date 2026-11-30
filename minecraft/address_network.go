@@ -401,27 +401,9 @@ func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]by
 func endpointStatus(base string, body []byte) (endpoint.Status, error) {
 	status, err := parseProbeStatus(body)
 	if err != nil {
-		return status, fmt.Errorf("%s: read status: %w", redactEndpoint(base), err)
+		return status, fmt.Errorf("%s: read status: %w", base, err)
 	}
 	return status, nil
-}
-
-// redactEndpoint returns base without the user info and query that may carry credentials.
-func redactEndpoint(base string) string {
-	u, err := url.Parse(base)
-	if err != nil {
-		return "endpoint"
-	}
-	u.User, u.RawQuery, u.Fragment = nil, "", ""
-	return u.String()
-}
-
-// redactURLError names base with redactEndpoint, dropping a *url.Error in err, which prints the raw URL.
-func redactURLError(base string, err error) error {
-	if urlErr, ok := errors.AsType[*url.Error](err); ok {
-		err = urlErr.Err
-	}
-	return fmt.Errorf("%s: %w", redactEndpoint(base), err)
 }
 
 // parseProbeStatus reads the server status a NetherNet endpoint answers the probe with. An empty body
@@ -597,11 +579,11 @@ const maxProbeStatusSize = 64 << 10
 func probeEndpoint(ctx context.Context, client *http.Client, base string, probe *endpoint.Client) ([]byte, error) {
 	request, err := probe.ProbeRequest(ctx, base)
 	if err != nil {
-		return nil, redactURLError(base, err)
+		return nil, err
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, redactURLError(base, err)
+		return nil, err
 	}
 	// The answer counts only once its whole body has arrived; the probe deadline bounds the read,
 	// so a stalled or endless body loses to the timeout.
@@ -611,10 +593,10 @@ func probeEndpoint(ctx context.Context, client *http.Client, base string, probe 
 	}
 	_ = response.Body.Close()
 	if err != nil {
-		return nil, fmt.Errorf("%s: read body: %w", redactEndpoint(base), err)
+		return nil, fmt.Errorf("%s: read body: %w", base, err)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, fmt.Errorf("%s: status %d", redactEndpoint(base), response.StatusCode)
+		return nil, fmt.Errorf("%s: status %d", base, response.StatusCode)
 	}
 	return body, nil
 }

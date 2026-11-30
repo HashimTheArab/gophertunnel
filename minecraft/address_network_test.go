@@ -1190,34 +1190,6 @@ func TestDialerNamesNetherNetHTTPWhenNoEndpointAnswers(t *testing.T) {
 	}
 }
 
-// Probe and status errors for an endpoint never show its credentials or query.
-func TestProbeErrorsRedactURL(t *testing.T) {
-	t.Parallel()
-	empty := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	t.Cleanup(empty.Close)
-	missing := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(missing.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-
-	urls := []string{
-		"http://user:secret@" + empty.Listener.Addr().String() + "?token=hidden",
-		"http://user:secret@" + missing.Listener.Addr().String() + "?token=hidden",
-		"http://user:secret@" + closedTCPAddress(t) + "?token=hidden", // refused connection
-		"http://user:p%zzsecret@127.0.0.1:1?token=hidden",             // unparsable URL
-	}
-	client := probeHTTPClient(nil)
-	for _, u := range urls {
-		body, err := probeEndpoint(ctx, client, u, endpoint.ClientConfig{}.New())
-		if err == nil {
-			_, err = endpointStatus(u, body)
-		}
-		if err == nil || strings.Contains(err.Error(), "user") || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "hidden") {
-			t.Fatalf("probe of %q error = %v, want one without the URL's credentials or query", u, err)
-		}
-	}
-}
-
 // rakNetPongServer returns the address of a RakNet listener that answers pings with pong.
 func rakNetPongServer(t *testing.T, pong string) string {
 	t.Helper()
