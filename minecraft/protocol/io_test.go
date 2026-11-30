@@ -5,21 +5,22 @@ import (
 	"testing"
 )
 
-// panics reports whether f panics.
 func panics(f func()) (p bool) {
 	defer func() { p = recover() != nil }()
 	f()
 	return false
 }
 
-// An enum with a value that has no name, or a name used twice, panics when declared.
+// An enum with a value that has no name, a numeric name or a name used twice panics when declared.
 func TestNewStringEnumPanics(t *testing.T) {
 	for name, names := range map[string][]string{
-		"missing last": {"a", "b"},
-		"gap":          {"a", "", "c"},
-		"duplicate":    {"a", "b", "a"},
+		"missing first": {"", "b", "c"},
+		"missing last":  {"a", "b"},
+		"gap":           {"a", "", "c"},
+		"number":        {"a", "-1", "c"},
+		"duplicate":     {"a", "b", "a"},
 	} {
-		if !panics(func() { NewStringEnum[uint8]("test", 3, names) }) {
+		if !panics(func() { NewStringEnum[uint8]("test", 0, 3, names) }) {
 			t.Errorf("%v: no panic", name)
 		}
 	}
@@ -27,7 +28,7 @@ func TestNewStringEnumPanics(t *testing.T) {
 
 // Valid values round-trip by name; unnamed values and unknown names fail.
 func TestStringEnumMarshal(t *testing.T) {
-	e := NewStringEnum[uint8]("test", 3, []string{"", "a", "b"})
+	e := NewStringEnum[uint8]("test", 1, 3, []string{"", "a", "b"})
 	write := func(v uint8) []byte {
 		buf := new(bytes.Buffer)
 		e.Marshal(NewWriter(buf, 0), &v)

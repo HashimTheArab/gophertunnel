@@ -29,7 +29,7 @@ const (
 	attributeBoolOperationEnd
 )
 
-var attributeBoolOperations = NewStringEnum[int32]("bool attribute operation", attributeBoolOperationEnd, []string{
+var attributeBoolOperations = NewStringEnum[int32]("bool attribute operation", 0, attributeBoolOperationEnd, []string{
 	AttributeBoolOperationOverride:   "override",
 	AttributeBoolOperationAlphaBlend: "alpha_blend",
 	AttributeBoolOperationAnd:        "and",
@@ -51,7 +51,7 @@ const (
 	attributeFloatOperationEnd
 )
 
-var attributeFloatOperations = NewStringEnum[int32]("float attribute operation", attributeFloatOperationEnd, []string{
+var attributeFloatOperations = NewStringEnum[int32]("float attribute operation", 0, attributeFloatOperationEnd, []string{
 	AttributeFloatOperationOverride:   "override",
 	AttributeFloatOperationAlphaBlend: "alpha_blend",
 	AttributeFloatOperationAdd:        "add",
@@ -70,7 +70,7 @@ const (
 	attributeColourOperationEnd
 )
 
-var attributeColourOperations = NewStringEnum[int32]("colour attribute operation", attributeColourOperationEnd, []string{
+var attributeColourOperations = NewStringEnum[int32]("colour attribute operation", 0, attributeColourOperationEnd, []string{
 	AttributeColourOperationOverride:   "override",
 	AttributeColourOperationAlphaBlend: "alpha_blend",
 	AttributeColourOperationAdd:        "add",

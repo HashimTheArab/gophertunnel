@@ -13,7 +13,7 @@ const (
 	clientBoundDebugRendererEnd
 )
 
-var clientBoundDebugRendererTypes = protocol.NewStringEnum[uint32]("debug renderer type", clientBoundDebugRendererEnd, []string{
+var clientBoundDebugRendererTypes = protocol.NewStringEnum[uint32]("debug renderer type", 0, clientBoundDebugRendererEnd, []string{
 	ClientBoundDebugRendererClear:   "cleardebugmarkers",
 	ClientBoundDebugRendererAddCube: "adddebugmarkercube",
 })

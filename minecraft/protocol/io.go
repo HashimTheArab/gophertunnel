@@ -3,6 +3,8 @@ package protocol
 import (
 	"fmt"
 	"image/color"
+	"slices"
+	"strings"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/google/uuid"
@@ -215,19 +217,21 @@ type StringEnum[T constraints.Integer] struct {
 	values map[string]T
 }
 
-// NewStringEnum returns a StringEnum in which names[v] is the name of value v, and end follows the last value.
-// It panics unless every value from the first named one up to end has a name of its own.
-func NewStringEnum[T constraints.Integer](enum string, end T, names []string) StringEnum[T] {
-	if len(names) != int(end) {
-		panic(fmt.Sprintf("protocol: %v has %v values but %v names", enum, end, len(names)))
+// NewStringEnum returns a StringEnum in which names[v] is the name of value v, for the values from first up to end.
+// It panics unless each of those values has a name of its own that is not a number.
+func NewStringEnum[T constraints.Integer](enum string, first, end T, names []string) StringEnum[T] {
+	if uint64(len(names)) != uint64(end) || uint64(first) >= uint64(end) {
+		panic(fmt.Sprintf("protocol: %v has values %v to %v but %v names", enum, first, end, len(names)))
 	}
-	e := StringEnum[T]{enum: enum, names: names, values: make(map[string]T, len(names))}
-	for v, name := range names {
+	e := StringEnum[T]{enum: enum, names: slices.Clone(names), values: make(map[string]T, len(names))}
+	for v, name := range e.names {
 		_, dup := e.values[name]
 		switch {
-		case name == "" && len(e.values) == 0:
-			// Values before the first named one are not valid on the wire.
-		case name == "":
+		case uint64(v) < uint64(first):
+			if name != "" {
+				panic(fmt.Sprintf("protocol: %v value %v is before the first value but has a name", enum, v))
+			}
+		case name == "" || strings.Trim(name, "-0123456789") == "":
 			panic(fmt.Sprintf("protocol: %v value %v has no name", enum, v))
 		case dup:
 			panic(fmt.Sprintf("protocol: %v name %q is used twice", enum, name))
@@ -245,7 +249,7 @@ func (e StringEnum[T]) Marshal(r IO, x *T) {
 		name = e.names[i]
 	}
 	if name == "" {
-		name = fmt.Sprint(*x) // Never a name, so the error shows the value.
+		name = fmt.Sprint(*x) // Names are never numbers, so the error shows the value.
 	}
 	r.String(&name)
 	v, ok := e.values[name]

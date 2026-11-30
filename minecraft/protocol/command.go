@@ -14,7 +14,7 @@ const (
 	commandPermissionLevelEnd
 )
 
-var commandPermissionLevels = NewStringEnum[byte]("command permission level", commandPermissionLevelEnd, []string{
+var commandPermissionLevels = NewStringEnum[byte]("command permission level", 0, commandPermissionLevelEnd, []string{
 	CommandPermissionLevelAny:           "any",
 	CommandPermissionLevelGameDirectors: "gamedirectors",
 	CommandPermissionLevelAdmin:         "admin",
@@ -335,7 +335,7 @@ const (
 	commandOriginEnd
 )
 
-var commandOrigins = NewStringEnum[uint32]("command origin", commandOriginEnd, []string{
+var commandOrigins = NewStringEnum[uint32]("command origin", 0, commandOriginEnd, []string{
 	CommandOriginPlayer:                   "player",
 	CommandOriginBlock:                    "commandblock",
 	CommandOriginMinecartBlock:            "minecartcommandblock",

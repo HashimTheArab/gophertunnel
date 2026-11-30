@@ -53,7 +53,7 @@ const (
 	easingTypeEnd
 )
 
-var easingTypes = NewStringEnum[int32]("easing type", easingTypeEnd, []string{
+var easingTypes = NewStringEnum[int32]("easing type", 0, easingTypeEnd, []string{
 	EasingTypeLinear:       "linear",
 	EasingTypeSpring:       "spring",
 	EasingTypeInQuad:       "in_quad",

@@ -13,7 +13,7 @@ const (
 	commandOutputTypeEnd
 )
 
-var commandOutputTypes = protocol.NewStringEnum[byte]("command output type", commandOutputTypeEnd, []string{
+var commandOutputTypes = protocol.NewStringEnum[byte]("command output type", 0, commandOutputTypeEnd, []string{
 	CommandOutputTypeNone:       "none",
 	CommandOutputTypeLastOutput: "lastoutput",
 	CommandOutputTypeSilent:     "silent",

@@ -25,7 +25,7 @@ const (
 	animateSwingSourceEnd
 )
 
-var swingSources = protocol.NewStringEnum[uint8]("swing source", animateSwingSourceEnd, []string{
+var swingSources = protocol.NewStringEnum[uint8]("swing source", AnimateSwingSourceNone, animateSwingSourceEnd, []string{
 	AnimateSwingSourceNone:      "none",
 	AnimateSwingSourceBuild:     "build",
 	AnimateSwingSourceMine:      "mine",
