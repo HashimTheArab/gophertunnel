@@ -1190,47 +1190,8 @@ func TestDialerNamesNetherNetHTTPWhenNoEndpointAnswers(t *testing.T) {
 	}
 }
 
-// Status reads the probe answer by address or URL and names a missing endpoint or status.
-func TestNetherNetHTTPStatus(t *testing.T) {
-	t.Parallel()
-	const body = `{"name":"Unstable world","protocol":2225,"version":"1.26.60","level":"2","players":4,"maxPlayers":50,"gameType":1}`
-	want := endpoint.Status{ServerName: "Unstable world", Protocol: 2225, Version: "1.26.60", LevelName: "2", PlayerCount: 4, MaxPlayerCount: 50, GameType: endpoint.GameTypeCreative}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
-	t.Cleanup(server.Close)
-	empty := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	t.Cleanup(empty.Close)
-	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html></html>") }))
-	t.Cleanup(page.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-
-	if got, err := (NetherNetHTTP{}).Status(ctx, server.Listener.Addr().String()); err != nil || got != want {
-		t.Fatalf("Status by address = %+v, %v; want %+v", got, err, want)
-	}
-	if got, err := (NetherNetHTTP{URL: server.URL}).Status(ctx, "unused:1"); err != nil || got != want {
-		t.Fatalf("Status by URL = %+v, %v; want %+v", got, err, want)
-	}
-	if _, err := (NetherNetHTTP{}).Status(ctx, closedTCPAddress(t)); !errors.Is(err, ErrNoNetherNetEndpoint) {
-		t.Fatalf("Status of a server without an endpoint = %v, want ErrNoNetherNetEndpoint", err)
-	}
-	if _, err := (NetherNetHTTP{URL: "http://" + closedTCPAddress(t)}).Status(ctx, ""); err == nil || errors.Is(err, ErrNoNetherNetEndpoint) {
-		t.Fatalf("Status of a URL that does not answer = %v, want its own failure", err)
-	}
-	if _, err := (NetherNetHTTP{URL: page.URL}).Status(ctx, ""); !errors.Is(err, errNotStatus) || errors.Is(err, ErrNoNetherNetEndpoint) {
-		t.Fatalf("Status of a URL serving a page = %v, want errNotStatus alone", err)
-	}
-	if _, err := (NetherNetHTTP{}).Status(ctx, empty.Listener.Addr().String()); !errors.Is(err, errNoStatus) {
-		t.Fatalf("Status of an endpoint without a status = %v, want errNoStatus", err)
-	}
-	cancelled, stop := context.WithCancel(ctx)
-	stop()
-	if _, err := (NetherNetHTTP{URL: server.URL}).Status(cancelled, ""); err != context.Canceled {
-		t.Fatalf("Status with a cancelled context = %v, want context.Canceled itself", err)
-	}
-}
-
-// Status errors for a URL never show its credentials or query.
-func TestNetherNetHTTPStatusRedactsURL(t *testing.T) {
+// Probe and status errors for an endpoint never show its credentials or query.
+func TestProbeErrorsRedactURL(t *testing.T) {
 	t.Parallel()
 	empty := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(empty.Close)
@@ -1245,64 +1206,15 @@ func TestNetherNetHTTPStatusRedactsURL(t *testing.T) {
 		"http://user:secret@" + closedTCPAddress(t) + "?token=hidden", // refused connection
 		"http://user:p%zzsecret@127.0.0.1:1?token=hidden",             // unparsable URL
 	}
+	client := probeHTTPClient(nil)
 	for _, u := range urls {
-		_, err := (NetherNetHTTP{URL: u}).Status(ctx, "")
+		body, err := probeEndpoint(ctx, client, u, endpoint.ClientConfig{}.New())
+		if err == nil {
+			_, err = endpointStatus(u, body)
+		}
 		if err == nil || strings.Contains(err.Error(), "user") || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "hidden") {
-			t.Fatalf("Status(%q) error = %v, want one without the URL's credentials or query", u, err)
+			t.Fatalf("probe of %q error = %v, want one without the URL's credentials or query", u, err)
 		}
-	}
-}
-
-// PingContext answers with Status as RakNet pong data and names a server without an endpoint.
-func TestNetherNetHTTPPingContext(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"name":"Unstable world","protocol":2225,"version":"1.26.60","level":"2","players":4,"maxPlayers":50,"gameType":0}`)
-	}))
-	t.Cleanup(server.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-
-	for _, network := range []NetherNetHTTP{{}, {URL: server.URL}} {
-		pong, err := network.PingContext(ctx, server.Listener.Addr().String())
-		if err != nil {
-			t.Fatalf("PingContext with URL %q: %v", network.URL, err)
-		}
-		got, err := ParsePongAdvertisement(pong)
-		if err != nil {
-			t.Fatalf("ParsePongAdvertisement(%q): %v", pong, err)
-		}
-		if got.MOTD != "Unstable world" || got.ProtocolVersion != 2225 || got.VersionName != "1.26.60" || got.PlayerCount != 4 || got.MaxPlayerCount != 50 {
-			t.Fatalf("PingContext with URL %q advertised %+v, want the endpoint's status", network.URL, got)
-		}
-	}
-	if _, err := (NetherNetHTTP{}).PingContext(ctx, closedTCPAddress(t)); !errors.Is(err, ErrNoNetherNetEndpoint) {
-		t.Fatalf("PingContext of a server without an endpoint = %v, want ErrNoNetherNetEndpoint", err)
-	}
-}
-
-// The NetherNetHTTP an AddressNetwork selects reads its status with the configured client info.
-func TestAddressNetworkSelectCarriesProbeClientInfo(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("protocol") != "2300" {
-			http.NotFound(w, r)
-			return
-		}
-		answerStatus(w)
-	}))
-	t.Cleanup(server.Close)
-	network := AddressNetwork{ProbeClientInfo: endpoint.ClientInfo{Version: "1.26.70", Protocol: 2300, Platform: 1}}
-	selected, err := network.Select(t.Context(), server.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	n, ok := selected.(NetherNetHTTP)
-	if !ok {
-		t.Fatalf("Select = %T, want NetherNetHTTP", selected)
-	}
-	if _, err := n.Status(t.Context(), ""); err != nil {
-		t.Fatalf("Status: %v", err)
 	}
 }
 
