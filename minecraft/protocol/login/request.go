@@ -77,6 +77,13 @@ type TokenVerifier interface {
 	Verify(ctx context.Context, rawIDToken string) (*oidc.IDToken, error)
 }
 
+// TokenAlgorithms are the asymmetric algorithms an issuer may sign multiplayer tokens with. Reading a
+// token without verifying it accepts any of them; only a TokenVerifier checks the signature.
+var TokenAlgorithms = []jose.SignatureAlgorithm{
+	jose.RS256, jose.RS384, jose.RS512, jose.PS256, jose.PS384, jose.PS512,
+	jose.ES256, jose.ES384, jose.ES512, jose.EdDSA,
+}
+
 // nilVerifier returns nil for a nil *oidc.IDTokenVerifier, which callers pass to skip verification.
 func nilVerifier(v TokenVerifier) TokenVerifier {
 	if o, ok := v.(*oidc.IDTokenVerifier); ok && o == nil {
@@ -143,7 +150,7 @@ func Parse(request []byte, verifier TokenVerifier) (IdentityData, ClientData, Au
 		}
 	case req.Token != "":
 		// Parse the token without verification to extract identity and the public key for encryption.
-		tok, err := jwt.ParseSigned(req.Token, []jose.SignatureAlgorithm{jose.ES384, jose.RS256})
+		tok, err := jwt.ParseSigned(req.Token, TokenAlgorithms)
 		if err != nil {
 			return iData, cData, res, fmt.Errorf("parse unverified token: %w", err)
 		}
@@ -309,7 +316,7 @@ func ParseTokenIdentityData(ctx context.Context, token string, verifier TokenVer
 			return IdentityData{}, fmt.Errorf("parse ID token: %w", err)
 		}
 	} else {
-		tok, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{jose.ES384, jose.RS256})
+		tok, err := jwt.ParseSigned(token, TokenAlgorithms)
 		if err != nil {
 			return IdentityData{}, fmt.Errorf("parse unverified token: %w", err)
 		}

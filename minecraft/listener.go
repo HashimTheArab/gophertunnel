@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	"github.com/sandertv/gophertunnel/minecraft/auth"
@@ -486,7 +485,7 @@ func newerDiscovery(d, seen *service.Discovery) bool {
 // authVerifier verifies a multiplayer token against the trusted authorization environment that issued it,
 // following discovery: the current one, one being loaded, or the one the last swap replaced.
 type authVerifier struct {
-	client *http.Client // the Dialer's or Listener's client, else the one the environment was built with
+	client *http.Client // the Listener's client, else the one the environment was built with
 }
 
 // Verify implements [login.TokenVerifier].
@@ -540,16 +539,9 @@ func issuingAuthEnv(token string) (*service.AuthorizationEnvironment, bool) {
 	return authState.env, authState.env != nil
 }
 
-// tokenAlgorithms are the asymmetric algorithms an issuer may sign multiplayer tokens with. Reading a token's
-// issuer verifies nothing, so it accepts any of them; the issuer's verifier checks the signature.
-var tokenAlgorithms = []jose.SignatureAlgorithm{
-	jose.RS256, jose.RS384, jose.RS512, jose.PS256, jose.PS384, jose.PS512,
-	jose.ES256, jose.ES384, jose.ES512, jose.EdDSA,
-}
-
 // tokenIssuer returns the unverified iss claim of a multiplayer token, or "" if it cannot be read.
 func tokenIssuer(token string) string {
-	tok, err := jwt.ParseSigned(token, tokenAlgorithms)
+	tok, err := jwt.ParseSigned(token, login.TokenAlgorithms)
 	if err != nil {
 		return ""
 	}
@@ -602,7 +594,7 @@ func PreloadAuthEnvironment(ctx context.Context) error {
 }
 
 // PreloadAuthVerifier resolves and caches the authorization environment, its multiplayer token verifier and
-// the verifier's signing keys, so the first authenticated dial pays none of those round trips.
+// the verifier's signing keys, so the first login a Listener verifies pays none of those round trips.
 func PreloadAuthVerifier(ctx context.Context) error {
 	e, err := authEnv(ctx)
 	if err != nil {

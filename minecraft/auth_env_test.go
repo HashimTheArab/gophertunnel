@@ -123,12 +123,6 @@ func (s signedTokenSource) MultiplayerToken(_ context.Context, cpk *ecdsa.Public
 	return signedToken(s.key, s.iss, cpk)
 }
 
-// errDialReached is returned by the network of reachedNetwork, once a dial has verified its token.
-var errDialReached = errors.New("dial reached the network")
-
-// reachedNetwork fails every dial with errDialReached.
-var reachedNetwork = dialTestNetwork{dial: func(context.Context, string) (net.Conn, error) { return nil, errDialReached }}
-
 // swapIssuer starts authEnv on discovery of from and swaps it to to, leaving from as the replaced issuer.
 func swapIssuer(t *testing.T, from, to string) {
 	t.Helper()
@@ -152,35 +146,11 @@ func endGrace() {
 	authState.Unlock()
 }
 
-// discoveringTokenSource is a signedTokenSource during whose token request discovery calls move.
-type discoveringTokenSource struct {
-	signedTokenSource
-	move func()
-}
-
-func (s discoveringTokenSource) MultiplayerToken(ctx context.Context, cpk *ecdsa.PublicKey) (string, error) {
-	s.move()
-	return s.signedTokenSource.MultiplayerToken(ctx, cpk)
-}
-
-// A dial verifies a token from an issuer that discovery published while the token was requested.
-func TestDialFollowsDiscoveryDuringTokenRequest(t *testing.T) {
-	moved, key := signingIssuer(t)
-	current := discoveryWithIssuer(t, issuerServer(t).URL)
-	installAuthDiscovery(t, &current)
-	src := discoveringTokenSource{signedTokenSource{key: key, iss: moved.URL}, func() {
-		current = discoveryWithIssuer(t, moved.URL)
-	}}
-	_, err := (Dialer{TokenSource: src}).DialContextNetwork(context.Background(), reachedNetwork, "example.com:19132")
-	if !errors.Is(err, errDialReached) {
-		t.Fatalf("dial error = %v, want the token verified", err)
-	}
-}
-
-// A dial keeps the identity it verified when its issuer's grace ends while it connects.
-func TestDialKeepsVerifiedIdentity(t *testing.T) {
+// A dial reads its identity from a token whose issuer the Listener stopped trusting, and connects.
+func TestDialReadsTokenFromDroppedIssuer(t *testing.T) {
 	old, key := signingIssuer(t)
 	swapIssuer(t, old.URL, issuerServer(t).URL)
+	endGrace()
 	serverKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -200,7 +170,6 @@ func TestDialKeepsVerifiedIdentity(t *testing.T) {
 		close:    make(chan struct{}),
 	}
 	network := dialTestNetwork{dial: func(context.Context, string) (net.Conn, error) {
-		endGrace()
 		client, server := net.Pipe()
 		listener.createConn(pipeConn{Conn: server})
 		return pipeConn{Conn: client}, nil
@@ -214,7 +183,7 @@ func TestDialKeepsVerifiedIdentity(t *testing.T) {
 	}
 	defer conn.Close()
 	if got := conn.IdentityData().XUID; got != testXUID {
-		t.Fatalf("identity XUID = %q, want the verified %s", got, testXUID)
+		t.Fatalf("identity XUID = %q, want the token's %s", got, testXUID)
 	}
 }
 
@@ -458,7 +427,7 @@ func tokenWithAlgorithm(alg, iss string) string {
 
 // The issuer is read whichever asymmetric algorithm signed the token.
 func TestTokenIssuerReadsAllAlgorithms(t *testing.T) {
-	for _, alg := range tokenAlgorithms {
+	for _, alg := range login.TokenAlgorithms {
 		if got := tokenIssuer(tokenWithAlgorithm(string(alg), "https://issuer.example")); got != "https://issuer.example" {
 			t.Errorf("tokenIssuer(%s token) = %q", alg, got)
 		}

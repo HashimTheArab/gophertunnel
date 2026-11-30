@@ -313,13 +313,15 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 		if err != nil {
 			return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: err}
 		}
-		identityData, err := login.ParseTokenIdentityData(ctx, token, authVerifier{client: d.HTTPClient})
+		// The server verifies the token; checking it here against the Listener's issuer trust would fail a token
+		// source still minting from an issuer that trust has dropped.
+		identityData, err := login.ParseTokenIdentityData(ctx, token, nil)
 		if err != nil {
 			return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: err}
 		}
 		d.IdentityData = identityData
-		// The NetherNet identity names the issuer the token was verified against, which may not be e's when
-		// a caller's token source is on an issuer discovery has moved on from.
+		// The NetherNet identity names the token's issuer, which may not be e's when a caller's token source
+		// is on an issuer discovery has moved on from.
 		issuer := e.Issuer
 		if u, err := url.Parse(tokenIssuer(token)); err == nil && u.Host != "" {
 			issuer = u
