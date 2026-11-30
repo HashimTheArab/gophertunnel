@@ -82,7 +82,7 @@ func (d Dialer) DialContext(ctx context.Context, src service.TokenSource) (*Conn
 			p.afd = nil
 		}
 		var direct directEnvironment
-		if discovery.Environment(&direct) == nil && direct.ServiceURI != nil && direct.ServiceURI.Host != "" {
+		if discovery.Environment(&direct) == nil && direct.ServiceURI != nil && dialable(direct.ServiceURI) {
 			p.fallback = direct.ServiceURI
 		}
 		if p.afd == nil && p.fallback == nil {

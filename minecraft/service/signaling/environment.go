@@ -155,7 +155,7 @@ type Configuration struct {
 	PingFrequency time.Duration `json:"pingFrequency"`
 }
 
-// UnmarshalJSON decodes a configuration, requiring an endpoint with a host and falling back to
+// UnmarshalJSON decodes a configuration, requiring a dialable endpoint and falling back to
 // [DefaultPingFrequency] for a missing or malformed pingFrequency.
 func (cfg *Configuration) UnmarshalJSON(b []byte) (err error) {
 	type Alias Configuration
@@ -176,8 +176,8 @@ func (cfg *Configuration) UnmarshalJSON(b []byte) (err error) {
 	if err != nil {
 		return fmt.Errorf("service/signaling: parse Configuration.ServiceURI: %w", err)
 	}
-	if cfg.ServiceURI.Host == "" {
-		return fmt.Errorf("service/signaling: Configuration.ServiceURI %q has no host", data.ServiceURI)
+	if !dialable(cfg.ServiceURI) {
+		return fmt.Errorf("service/signaling: Configuration.ServiceURI %q is not a WebSocket endpoint", data.ServiceURI)
 	}
 	// An interval that is missing or does not parse falls back to the default instead of failing the dial.
 	cfg.PingFrequency = DefaultPingFrequency
@@ -188,6 +188,15 @@ func (cfg *Configuration) UnmarshalJSON(b []byte) (err error) {
 		}
 	}
 	return nil
+}
+
+// dialable reports whether u names a host with a scheme the WebSocket dial accepts.
+func dialable(u *url.URL) bool {
+	switch u.Scheme {
+	case "wss", "ws", "https", "http":
+		return u.Host != ""
+	}
+	return false
 }
 
 // timeSpan matches a non-negative interval in .NET's TimeSpan format, [d.]hh:mm:ss[.fffffff].
