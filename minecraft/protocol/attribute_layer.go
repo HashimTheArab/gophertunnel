@@ -26,6 +26,8 @@ const (
 	AttributeBoolOperationNor
 	AttributeBoolOperationXor
 	AttributeBoolOperationXnor
+
+	// attributeBoolOperationEnd follows the last operation. Add new ones above it.
 	attributeBoolOperationEnd
 )
 
@@ -48,6 +50,8 @@ const (
 	AttributeFloatOperationMultiply
 	AttributeFloatOperationMinimum
 	AttributeFloatOperationMaximum
+
+	// attributeFloatOperationEnd follows the last operation. Add new ones above it.
 	attributeFloatOperationEnd
 )
 
@@ -67,6 +71,8 @@ const (
 	AttributeColourOperationAdd
 	AttributeColourOperationSubtract
 	AttributeColourOperationMultiply
+
+	// attributeColourOperationEnd follows the last operation. Add new ones above it.
 	attributeColourOperationEnd
 )
 

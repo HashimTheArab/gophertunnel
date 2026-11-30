@@ -10,6 +10,8 @@ import (
 const (
 	ClientBoundDebugRendererClear = iota
 	ClientBoundDebugRendererAddCube
+
+	// clientBoundDebugRendererEnd follows the last renderer type. Add new ones above it.
 	clientBoundDebugRendererEnd
 )
 

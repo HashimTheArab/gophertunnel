@@ -11,6 +11,8 @@ const (
 	CommandPermissionLevelHost
 	CommandPermissionLevelOwner
 	CommandPermissionLevelInternal
+
+	// commandPermissionLevelEnd follows the last permission level. Add new ones above it.
 	commandPermissionLevelEnd
 )
 
@@ -332,6 +334,8 @@ const (
 	CommandOriginGameDirectorEntityServer
 	CommandOriginScript
 	CommandOriginExecutor
+
+	// commandOriginEnd follows the last origin. Add new ones above it.
 	commandOriginEnd
 )
 

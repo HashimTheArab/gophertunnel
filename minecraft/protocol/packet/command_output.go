@@ -10,6 +10,8 @@ const (
 	CommandOutputTypeSilent
 	CommandOutputTypeAllOutput
 	CommandOutputTypeDataSet
+
+	// commandOutputTypeEnd follows the last output type. Add new ones above it.
 	commandOutputTypeEnd
 )
 

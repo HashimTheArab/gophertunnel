@@ -24,6 +24,12 @@ func TestNewStringEnumPanics(t *testing.T) {
 			t.Errorf("%v: no panic", name)
 		}
 	}
+	if !panics(func() { NewStringEnum[uint8]("test", 1, 3, []string{"x", "a", "b"}) }) {
+		t.Error("name before first: no panic")
+	}
+	if !panics(func() { NewStringEnum[uint8]("test", 3, 3, []string{"a", "b", "c"}) }) {
+		t.Error("first == end: no panic")
+	}
 }
 
 // Valid values round-trip by name; unnamed values and unknown names fail.

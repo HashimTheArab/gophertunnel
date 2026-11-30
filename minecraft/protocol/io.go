@@ -222,7 +222,7 @@ type StringEnum[T constraints.Integer] struct {
 // It panics unless each of those values has a name of its own that is not a number.
 func NewStringEnum[T constraints.Integer](enum string, first, end T, names []string) StringEnum[T] {
 	if uint64(len(names)) != uint64(end) || uint64(first) >= uint64(end) {
-		panic(fmt.Sprintf("protocol: %v has values %v to %v but %v names", enum, first, end, len(names)))
+		panic(fmt.Sprintf("protocol: %v has values [%v, %v) but %v names", enum, first, end, len(names)))
 	}
 	e := StringEnum[T]{enum: enum, names: slices.Clone(names), values: make(map[string]T, len(names))}
 	for v, name := range e.names {
@@ -232,8 +232,10 @@ func NewStringEnum[T constraints.Integer](enum string, first, end T, names []str
 			if name != "" {
 				panic(fmt.Sprintf("protocol: %v value %v is before the first value but has a name", enum, v))
 			}
-		case name == "" || strings.Trim(name, "-0123456789") == "":
+		case name == "":
 			panic(fmt.Sprintf("protocol: %v value %v has no name", enum, v))
+		case strings.Trim(name, "-0123456789") == "":
+			panic(fmt.Sprintf("protocol: %v value %v has the number %q as its name", enum, v, name))
 		case dup:
 			panic(fmt.Sprintf("protocol: %v name %q is used twice", enum, name))
 		default:
@@ -261,7 +263,9 @@ func (e StringEnum[T]) Marshal(r IO, x *T) {
 		r.InvalidValue(name, e.enum, "unknown name")
 		return
 	}
-	*x = v
+	if *x != v { // Writing leaves x untouched, so a packet can be written from several goroutines.
+		*x = v
+	}
 }
 
 // OptionalMarshaler reads/writes an Optional assuming *T implements Marshaler.

@@ -22,6 +22,8 @@ const (
 	AnimateSwingSourceThrowItem
 	AnimateSwingSourceDropItem
 	AnimateSwingSourceEvent
+
+	// animateSwingSourceEnd follows the last swing source. Add new ones above it.
 	animateSwingSourceEnd
 )
 
@@ -63,16 +65,15 @@ func (*Animate) ID() uint32 {
 }
 
 func (pk *Animate) Marshal(io protocol.IO) {
-	var swingSource protocol.Optional[uint8]
-	if pk.SwingSource != 0 {
-		swingSource = protocol.Option(pk.SwingSource)
-	}
 	io.Uint8(&pk.ActionType)
 	io.ActorRuntimeID(&pk.EntityRuntimeID)
 	io.Float32(&pk.Data)
-	protocol.OptionalFunc(io, &swingSource, func(x *uint8) { swingSources.Marshal(io, x) })
-	if val, ok := swingSource.Value(); ok {
-		pk.SwingSource = val
+	hasSwingSource := pk.SwingSource != 0
+	io.Bool(&hasSwingSource)
+	if hasSwingSource {
+		swingSources.Marshal(io, &pk.SwingSource)
+	} else if pk.SwingSource != 0 {
+		pk.SwingSource = 0
 	}
 	io.Uint8(&pk.Hand)
 }

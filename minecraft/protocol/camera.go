@@ -50,6 +50,8 @@ const (
 	EasingTypeOutElastic
 	EasingTypeInOutElastic
 	EasingTypeInverseLerp
+
+	// easingTypeEnd follows the last easing type. Add new ones above it.
 	easingTypeEnd
 )
 
