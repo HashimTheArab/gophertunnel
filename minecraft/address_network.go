@@ -376,8 +376,10 @@ func (n AddressNetwork) PingContext(ctx context.Context, address string) ([]byte
 	return nil, errors.Join(errs...)
 }
 
-// errNoNetherNetEndpoint is pingNetherNet's answer for a server no endpoint answers for.
-var errNoNetherNetEndpoint = errors.New("minecraft: no NetherNet HTTP signaling endpoint answered")
+// ErrNoNetherNetEndpoint is the failure of a probe that found no NetherNet HTTP signaling endpoint
+// for a server, which is down or reachable over RakNet only. A probe ended by the caller's context
+// fails with the context's error instead.
+var ErrNoNetherNetEndpoint = errors.New("minecraft: no NetherNet HTTP signaling endpoint answered")
 
 // pingNetherNet returns the status the probed NetherNet endpoint answered with, as RakNet pong data.
 func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]byte, error) {
@@ -386,13 +388,22 @@ func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]by
 		return nil, err
 	}
 	if probeClient == nil {
-		return nil, errNoNetherNetEndpoint
+		return nil, ErrNoNetherNetEndpoint
 	}
-	status, err := parseProbeStatus(body)
+	status, err := endpointStatus(choice.entry.endpoint, body)
 	if err != nil {
-		return nil, fmt.Errorf("%s: read status: %w", choice.entry.endpoint, err)
+		return nil, err
 	}
 	return status.RakNet(), nil
+}
+
+// endpointStatus reads the status the endpoint at base answered its probe with.
+func endpointStatus(base string, body []byte) (endpoint.Status, error) {
+	status, err := parseProbeStatus(body)
+	if err != nil {
+		return status, fmt.Errorf("%s: read status: %w", base, err)
+	}
+	return status, nil
 }
 
 // parseProbeStatus reads the server status a NetherNet endpoint answers the probe with. An empty body
@@ -616,7 +627,7 @@ func splitServerAddress(address string) (string, uint16) {
 
 // NetherNetHTTP is a Network that dials NetherNet through one server's HTTP signaling endpoint and
 // never falls back to RakNet. When URL is empty, the endpoint is the one ProbeNetherNet finds for
-// the dial address.
+// the dial address, and a server without one fails with ErrNoNetherNetEndpoint.
 type NetherNetHTTP struct {
 	// URL is the endpoint's base URL, such as https://play.example.com:19132. When set, the dial
 	// address is ignored and nothing is probed.
@@ -667,7 +678,7 @@ func (n NetherNetHTTP) resolve(ctx context.Context, address string) (NetherNetHT
 		if ctx.Err() != nil {
 			return n, ctx.Err()
 		}
-		return n, fmt.Errorf("minecraft: no NetherNet HTTP signaling at %s: %w", address, err)
+		return n, fmt.Errorf("%w at %s: %w", ErrNoNetherNetEndpoint, address, err)
 	}
 	n.URL = found
 	return n, nil

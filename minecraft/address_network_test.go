@@ -1184,6 +1184,9 @@ func TestDialerNamesNetherNetHTTPWhenNoEndpointAnswers(t *testing.T) {
 		if _, ok := transportErr.Network.(NetherNetHTTP); !ok || IsRakNet(transportErr.Network) {
 			t.Fatalf("%T: failed transport = %T, want NetherNetHTTP", network, transportErr.Network)
 		}
+		if !errors.Is(err, ErrNoNetherNetEndpoint) {
+			t.Fatalf("%T: dial error = %v, want ErrNoNetherNetEndpoint", network, err)
+		}
 	}
 }
 
