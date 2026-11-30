@@ -543,7 +543,7 @@ type CameraSplineProgressKeyFrame struct {
 func (x *CameraSplineProgressKeyFrame) Marshal(r IO) {
 	r.Float32(&x.Value)
 	r.Float32(&x.Time)
-	OptionalFunc(r, &x.EaseType, func(v *int32) { easingTypes.Marshal(r, v) })
+	optionalEasingType(r, &x.EaseType)
 }
 
 // CameraSplineRotationKeyFrame is a rotation key frame of a CameraSplineDefinition.
@@ -560,7 +560,15 @@ type CameraSplineRotationKeyFrame struct {
 func (x *CameraSplineRotationKeyFrame) Marshal(r IO) {
 	r.Vec3(&x.Value)
 	r.Float32(&x.Time)
-	OptionalFunc(r, &x.EaseType, func(v *int32) { easingTypes.Marshal(r, v) })
+	optionalEasingType(r, &x.EaseType)
+}
+
+// optionalEasingType reads/writes an optional easing type, clearing the value when it is absent.
+func optionalEasingType(r IO, x *Optional[int32]) {
+	OptionalFunc(r, x, func(v *int32) { easingTypes.Marshal(r, v) })
+	if !x.set && x.val != 0 {
+		x.val = 0
+	}
 }
 
 // CameraAimAssistActorPriorityData represents priority data for aim assist actor targeting.
