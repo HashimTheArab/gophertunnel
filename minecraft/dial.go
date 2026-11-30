@@ -267,7 +267,6 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 	var (
 		token            string
 		identityProvider string
-		verifier         login.TokenVerifier
 	)
 	if d.PlayFabClient != nil && d.TokenSource == nil && d.XBLClient == nil {
 		return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: errors.New("PlayFabClient requires XBLClient or TokenSource for authenticated login")}
@@ -314,19 +313,23 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 		if err != nil {
 			return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: err}
 		}
-		verifier = authVerifier{client: d.HTTPClient}
+		// The token is verified against the environment that issued it, which may be one discovery has moved
+		// on from, with the dial's own deadline.
+		if s, ok := m.(authEnvSource); ok {
+			e = s.AuthorizationEnvironment()
+		} else if issuing, ok := issuingAuthEnv(token); ok {
+			e = issuing
+		}
+		verifier, err := e.VerifierContext(ctx)
+		if err != nil {
+			return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: fmt.Errorf("create OIDC verifier: %w", err)}
+		}
 		identityData, err := login.ParseTokenIdentityData(ctx, token, verifier)
 		if err != nil {
 			return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: err}
 		}
 		d.IdentityData = identityData
-		// The NetherNet identity names the issuer the token was verified against, which may not be e's when
-		// a caller's token source is on an issuer discovery has moved on from.
-		issuer := e.Issuer
-		if u, err := url.Parse(tokenIssuer(token)); err == nil && u.Host != "" {
-			issuer = u
-		}
-		identityProvider = netherNetIdentityProvider(issuer)
+		identityProvider = netherNetIdentityProvider(e.Issuer)
 	}
 
 	// A network that picks its transport per address picks it now, so the login can name the server
@@ -432,10 +435,6 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 		setAndroidData(&conn.clientData)
 
 		request = login.EncodeToken(conn.clientData, key, token)
-		identityData, _, _, _ := login.Parse(request, verifier) // TODO: check error or see if its fine to ignore
-		// If we got the identity data from Minecraft auth, we need to make sure we set it in the Conn too, as
-		// we are not aware of the identity data ourselves yet.
-		conn.identityData = identityData
 	}
 
 	readyForLogin, connected := make(chan struct{}), make(chan struct{})

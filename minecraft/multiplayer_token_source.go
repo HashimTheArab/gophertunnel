@@ -11,12 +11,19 @@ import (
 // service, which is newly introduced in 1.21.100.
 //
 // The token is key-bound (it includes the client's public key in the 'cpk' claim), so callers should
-// expect to request it per connection key.
+// expect to request it per connection key. A source with an AuthorizationEnvironment method returning a
+// *service.AuthorizationEnvironment has its tokens verified against that environment when dialing, even on
+// an issuer discovery has moved on from.
 type MultiplayerTokenSource interface {
 	// MultiplayerToken issues a JWT token to be used for OpenID authentication with
 	// multiplayer servers. The token must contain the public key in the 'cpk' claim in
 	// order for the server to verify client data with the same key.
 	MultiplayerToken(ctx context.Context, key *ecdsa.PublicKey) (jwt string, err error)
+}
+
+// authEnvSource is a MultiplayerTokenSource that names the environment issuing its tokens.
+type authEnvSource interface {
+	AuthorizationEnvironment() *service.AuthorizationEnvironment
 }
 
 // NewMultiplayerTokenSource returns the default MultiplayerTokenSource, issuing tokens from env with the
@@ -38,4 +45,9 @@ type multiplayerTokenSource struct {
 // MultiplayerToken issues a multiplayer token using the underlying [service.TokenSource].
 func (s *multiplayerTokenSource) MultiplayerToken(ctx context.Context, key *ecdsa.PublicKey) (string, error) {
 	return s.env.MultiplayerToken(ctx, s.src, key)
+}
+
+// AuthorizationEnvironment returns the environment s issues tokens from.
+func (s *multiplayerTokenSource) AuthorizationEnvironment() *service.AuthorizationEnvironment {
+	return s.env
 }

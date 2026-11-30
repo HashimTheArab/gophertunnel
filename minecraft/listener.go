@@ -486,7 +486,7 @@ func newerDiscovery(d, seen *service.Discovery) bool {
 // authVerifier verifies a multiplayer token against the trusted authorization environment that issued it,
 // following discovery: the current one, one being loaded, or the one the last swap replaced.
 type authVerifier struct {
-	client *http.Client // the Dialer's or Listener's client, else the one the environment was built with
+	client *http.Client // the Listener's client, else the one the environment was built with
 }
 
 // Verify implements [login.TokenVerifier].
@@ -523,13 +523,14 @@ func issuingAuthEnv(token string) (*service.AuthorizationEnvironment, bool) {
 	authState.Lock()
 	defer authState.Unlock()
 	trusted := []*service.AuthorizationEnvironment{authState.env}
-	if time.Now().After(authState.retryAt) {
-		trusted = append(trusted, authState.want) // not while a failed load backs off
-	}
+	// prev goes before want: on a rollback to its issuer, prev already has its verifier.
 	if time.Now().Before(authState.prevUntil) {
 		trusted = append(trusted, authState.prev)
 	} else {
 		authState.prev = nil // its grace is over
+	}
+	if time.Now().After(authState.retryAt) {
+		trusted = append(trusted, authState.want) // not while a failed load backs off
 	}
 	for _, e := range trusted {
 		if e != nil && iss != "" && sameIssuer(iss, e.Issuer) {

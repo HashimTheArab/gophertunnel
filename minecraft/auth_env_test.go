@@ -2,20 +2,28 @@ package minecraft
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/sandertv/gophertunnel/minecraft/auth"
+	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
+	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 	"github.com/sandertv/gophertunnel/minecraft/service"
 	"golang.org/x/oauth2"
 )
@@ -30,20 +38,48 @@ func issuerServer(t *testing.T) *httptest.Server {
 // withKeys is set.
 func issuerServerWith(t *testing.T, gate <-chan struct{}, withKeys bool) *httptest.Server {
 	t.Helper()
+	server, _ := signingIssuerWith(t, gate, withKeys)
+	return server
+}
+
+// signingIssuer is issuerServer, returning the key its tokens are signed with.
+func signingIssuer(t *testing.T) (*httptest.Server, *rsa.PrivateKey) {
+	t.Helper()
+	return signingIssuerWith(t, nil, true)
+}
+
+// signingIssuerWith is issuerServerWith, returning the key its tokens are signed with.
+func signingIssuerWith(t *testing.T, gate <-chan struct{}, withKeys bool) (*httptest.Server, *rsa.PrivateKey) {
+	t.Helper()
+	key := issuerKey(t)
+	var url string
+	server := httptest.NewServer(issuerHandler(&url, key, gate, withKeys))
+	url = server.URL
+	t.Cleanup(server.Close)
+	return server, key
+}
+
+// issuerKey returns a new key for an issuer to sign tokens with.
+func issuerKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return key
+}
+
+// issuerHandler serves the OpenID configuration of the issuer at *url and key as its signing key.
+func issuerHandler(url *string, key *rsa.PrivateKey, gate <-chan struct{}, withKeys bool) http.Handler {
 	thumbprint := sha1.Sum(key.N.Bytes())
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if gate != nil {
 			<-gate
 		}
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer": server.URL, "jwks_uri": server.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"},
+				"issuer": *url, "jwks_uri": *url + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"},
 			})
 		case "/keys":
 			set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{}}
@@ -54,9 +90,179 @@ func issuerServerWith(t *testing.T, gate <-chan struct{}, withKeys bool) *httpte
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	t.Cleanup(server.Close)
-	return server
+	})
+}
+
+// signedToken returns a multiplayer token from the issuer at iss, signed with key and bound to cpk.
+func signedToken(key *rsa.PrivateKey, iss string, cpk *ecdsa.PublicKey) (string, error) {
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithHeader("kid", "k").WithType("JWT"))
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	return jwt.Signed(signer).Claims(map[string]any{
+		"iss": iss + "/", "aud": "api://auth-minecraft-services/multiplayer",
+		"iat": now.Unix(), "nbf": now.Add(-time.Minute).Unix(), "exp": now.Add(time.Hour).Unix(),
+		"xid": testXUID, "xname": "Steve", "cpk": login.MarshalPublicKey(cpk), "ipt": "PlayFab", "tid": "20CA2",
+	}).Serialize()
+}
+
+// testXUID is the XUID in the tokens signedToken returns.
+const testXUID = "2535400000000000"
+
+// signedTokenSource issues tokens from the issuer at iss, signed with key.
+type signedTokenSource struct {
+	key *rsa.PrivateKey
+	iss string
+}
+
+func (signedTokenSource) Token() (*oauth2.Token, error) {
+	return &oauth2.Token{AccessToken: "live", Expiry: time.Now().Add(time.Hour)}, nil
+}
+
+func (s signedTokenSource) MultiplayerToken(_ context.Context, cpk *ecdsa.PublicKey) (string, error) {
+	return signedToken(s.key, s.iss, cpk)
+}
+
+// envTokenSource is a signedTokenSource that names the environment it issues tokens from.
+type envTokenSource struct {
+	signedTokenSource
+	env *service.AuthorizationEnvironment
+}
+
+func (s envTokenSource) AuthorizationEnvironment() *service.AuthorizationEnvironment { return s.env }
+
+// errDialReached is returned by the network of reachedNetwork, once a dial has verified its token.
+var errDialReached = errors.New("dial reached the network")
+
+// reachedNetwork fails every dial with errDialReached.
+var reachedNetwork = dialTestNetwork{dial: func(context.Context, string) (net.Conn, error) { return nil, errDialReached }}
+
+// swapIssuer starts authEnv on discovery of from and swaps it to to, leaving from as the replaced issuer.
+func swapIssuer(t *testing.T, from, to string) {
+	t.Helper()
+	current := discoveryWithIssuer(t, from)
+	installAuthDiscovery(t, &current)
+	if _, err := authEnv(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	current = discoveryWithIssuer(t, to)
+	_, _ = authEnv(context.Background())
+	waitPreloadSettled(t)
+	if e, _ := authEnv(context.Background()); !sameIssuer(to, e.Issuer) {
+		t.Fatalf("environment issuer = %v, want %s", e.Issuer, to)
+	}
+}
+
+// endGrace stops trusting the issuer the last swap replaced, as a Listener does after its grace.
+func endGrace() {
+	authState.Lock()
+	authState.prevUntil = time.Now()
+	authState.Unlock()
+}
+
+// A dial verifies its token against the environment its source names, after a Listener stops trusting it.
+func TestDialVerifiesAgainstTheSourceEnvironment(t *testing.T) {
+	old, key := signingIssuer(t)
+	swapIssuer(t, old.URL, issuerServer(t).URL)
+	endGrace()
+	env := new(service.AuthorizationEnvironment)
+	if err := discoveryWithIssuer(t, old.URL).Environment(env); err != nil {
+		t.Fatal(err)
+	}
+	src := envTokenSource{signedTokenSource{key: key, iss: old.URL}, env}
+	_, err := (Dialer{TokenSource: src}).DialContextNetwork(context.Background(), reachedNetwork, "example.com:19132")
+	if !errors.Is(err, errDialReached) {
+		t.Fatalf("dial error = %v, want the token verified", err)
+	}
+}
+
+// A dial keeps the identity it verified when its issuer's grace ends while it connects.
+func TestDialKeepsVerifiedIdentity(t *testing.T) {
+	old, key := signingIssuer(t)
+	swapIssuer(t, old.URL, issuerServer(t).URL)
+	serverKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := &Listener{
+		key: serverKey,
+		cfg: ListenConfig{
+			ErrorLog:               slog.New(slog.DiscardHandler),
+			StatusProvider:         NewStatusProvider("Minecraft Server", "Gophertunnel"),
+			AuthenticationDisabled: true,
+			Compression:            packet.DefaultCompression,
+			FlushRate:              -1,
+		},
+		listener: fakeNetworkListener{addr: &net.UDPAddr{IP: net.IPv4zero, Port: 19132}},
+		group:    new(ListenerGroup),
+		incoming: make(chan *Conn, 1),
+		close:    make(chan struct{}),
+	}
+	network := dialTestNetwork{dial: func(context.Context, string) (net.Conn, error) {
+		endGrace()
+		client, server := net.Pipe()
+		listener.createConn(pipeConn{Conn: server})
+		return pipeConn{Conn: client}, nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	src := signedTokenSource{key: key, iss: old.URL}
+	conn, err := (Dialer{FlushRate: -1, Handoff: HandoffAfterLogin, TokenSource: src}).DialContextNetwork(ctx, network, "example.com:19132")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if got := conn.IdentityData().XUID; got != testXUID {
+		t.Fatalf("identity XUID = %q, want the verified %s", got, testXUID)
+	}
+}
+
+// A dial waits for a slow issuer as long as its own context allows, beyond a Listener's login bound.
+func TestDialVerifiesWithinItsOwnDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const issuer = "https://issuer.test"
+		key := issuerKey(t)
+		url := issuer
+		handler := issuerHandler(&url, key, nil, true)
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(20 * time.Second)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, r)
+			return rec.Result(), nil
+		})}
+		current := discoveryWithIssuer(t, issuer)
+		installAuthDiscovery(t, &current)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		src := signedTokenSource{key: key, iss: issuer}
+		_, err := (Dialer{HTTPClient: client, TokenSource: src}).DialContextNetwork(ctx, reachedNetwork, "example.com:19132")
+		if !errors.Is(err, errDialReached) {
+			t.Fatalf("dial error = %v, want the token verified", err)
+		}
+	})
+}
+
+// After a rollback to the replaced issuer, its tokens use the replaced environment's loaded verifier.
+func TestIssuingAuthEnvPrefersLoadedRollback(t *testing.T) {
+	first := issuerServer(t)
+	swapIssuer(t, first.URL, issuerServer(t).URL)
+	rollback := new(service.AuthorizationEnvironment)
+	if err := discoveryWithIssuer(t, first.URL).Environment(rollback); err != nil {
+		t.Fatal(err)
+	}
+	authState.Lock()
+	prev := authState.prev
+	authState.want, authState.pending = rollback, true // its preload has not finished
+	authState.Unlock()
+	t.Cleanup(func() {
+		authState.Lock()
+		authState.pending = false
+		authState.Unlock()
+	})
+	if e, _ := issuingAuthEnv(tokenFrom(first.URL)); e != prev {
+		t.Fatalf("token from the rolled-back issuer matched %p, want the loaded %p", e, prev)
+	}
 }
 
 // discoveryWithIssuer returns a Discovery whose auth service is issuer.
