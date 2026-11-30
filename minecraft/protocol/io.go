@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"fmt"
 	"image/color"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -205,6 +206,54 @@ func OptionalFunc[T any](r IO, x *Optional[T], f func(*T)) any {
 		f(&x.val)
 	}
 	return x
+}
+
+// StringEnum is an integer enum that is sent on the wire as the name of its value.
+type StringEnum[T constraints.Integer] struct {
+	enum   string
+	names  []string
+	values map[string]T
+}
+
+// NewStringEnum returns a StringEnum in which names[v] is the name of value v, and end follows the last value.
+// It panics unless every value from the first named one up to end has a name of its own.
+func NewStringEnum[T constraints.Integer](enum string, end T, names []string) StringEnum[T] {
+	if len(names) != int(end) {
+		panic(fmt.Sprintf("protocol: %v has %v values but %v names", enum, end, len(names)))
+	}
+	e := StringEnum[T]{enum: enum, names: names, values: make(map[string]T, len(names))}
+	for v, name := range names {
+		_, dup := e.values[name]
+		switch {
+		case name == "" && len(e.values) == 0:
+			// Values before the first named one are not valid on the wire.
+		case name == "":
+			panic(fmt.Sprintf("protocol: %v value %v has no name", enum, v))
+		case dup:
+			panic(fmt.Sprintf("protocol: %v name %q is used twice", enum, name))
+		default:
+			e.values[name] = T(v)
+		}
+	}
+	return e
+}
+
+// Marshal reads/writes x as its name. Writing a value without a name fails like reading an unknown name.
+func (e StringEnum[T]) Marshal(r IO, x *T) {
+	var name string
+	if i := uint64(*x); i < uint64(len(e.names)) {
+		name = e.names[i]
+	}
+	if name == "" {
+		name = fmt.Sprint(*x) // Never a name, so the error shows the value.
+	}
+	r.String(&name)
+	v, ok := e.values[name]
+	if !ok {
+		r.InvalidValue(name, e.enum, "unknown name")
+		return
+	}
+	*x = v
 }
 
 // OptionalMarshaler reads/writes an Optional assuming *T implements Marshaler.
