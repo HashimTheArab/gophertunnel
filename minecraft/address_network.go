@@ -134,12 +134,12 @@ func (n AddressNetwork) resolveProbe(ctx context.Context, address string, status
 	info := n.probeClientInfo()
 	host, port := splitServerAddress(address)
 	choice = rememberedChoice(n.Probes, host, port, info)
-	rakNet := choice.rakNet()
-	switch {
-	case rakNet && !statusOnly:
+	if choice.rakNet() && !statusOnly {
 		return choice, nil, nil, nil
-	case statusOnly && choice.entry != nil && !choice.entry.status:
-		choice.entry = nil
+	}
+	if statusOnly && choice.entry != nil && !choice.entry.status {
+		// Joins dial by this answer, which for RakNet may be a join's fallback: probe past it, storing nothing.
+		choice.cache, choice.entry = nil, nil
 	}
 	batches := probeBatches(host, port)
 	if choice.entry != nil {
@@ -170,8 +170,8 @@ func (n AddressNetwork) resolveProbe(ctx context.Context, address string, status
 		return choice, nil, nil, nil
 	}
 	if choice.entry == nil {
-		if statusOnly && (rakNet || !status) {
-			// A RakNet answer may be a join's fallback, and an endpoint without a status would hide one with it.
+		if statusOnly && !status {
+			// An endpoint without a status would hide one with it.
 			choice.cache = nil
 		}
 		choice.entry = choice.cache.store(choice.key, found, status)

@@ -2043,3 +2043,28 @@ func TestAddressNetworkStatusFindsAStatusPastAnEmptyAnswer(t *testing.T) {
 		t.Fatalf("second Status = %+v, %v; want the HTTP endpoint's status", status, err)
 	}
 }
+
+// A status found past a remembered endpoint without one leaves that endpoint for joins to dial.
+func TestAddressNetworkStatusKeepsARememberedEmptyAnswer(t *testing.T) {
+	t.Parallel()
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := ""
+		if r.URL.Scheme == "http" {
+			body = `{"name":"server","protocol":2232}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	const address = "status.test:25000"
+	host, port := splitServerAddress(address)
+	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
+	probes := &ProbeCache{}
+	remembered := probes.store(key, "https://status.test:25000", false)
+	network := AddressNetwork{HTTPClient: client, Probes: probes, probeHeadStart: 20 * time.Millisecond}
+
+	if status, err := network.Status(t.Context(), address); err != nil || status.ServerName != "server" {
+		t.Fatalf("Status = %+v, %v; want the HTTP endpoint's status", status, err)
+	}
+	if entry := probes.lookup(key); entry != remembered {
+		t.Fatalf("probe answer = %#v, want the remembered endpoint %#v", entry, remembered)
+	}
+}
