@@ -1830,3 +1830,125 @@ func TestParseProbeStatusClassifiesBodies(t *testing.T) {
 		}
 	}
 }
+
+// A status check asks only the endpoint an earlier probe found, as vanilla does on its next join.
+func TestAddressNetworkStatusAsksTheRememberedEndpoint(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		answerStatus(w)
+	}))
+	t.Cleanup(server.Close)
+	address := closedTCPAddress(t)
+	host, port := splitServerAddress(address)
+	probes := &ProbeCache{}
+	probes.store(probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}, server.URL, true)
+
+	status, err := AddressNetwork{Probes: probes}.Status(t.Context(), address)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.ServerName != "server" || requests.Load() != 1 {
+		t.Fatalf("Status = %+v after %d requests, want the remembered endpoint's status after 1", status, requests.Load())
+	}
+}
+
+// A status check probes past a RakNet answer, such as a join's fallback, and neither replaces nor stores one.
+func TestAddressNetworkStatusIgnoresRememberedRakNet(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answerStatus(w) }))
+	t.Cleanup(server.Close)
+	address := server.Listener.Addr().String()
+	host, port := splitServerAddress(address)
+	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
+	probes := &ProbeCache{}
+	probes.store(key, "", false)
+	network := AddressNetwork{Probes: probes, probeHeadStart: 20 * time.Millisecond}
+
+	if _, err := network.Status(t.Context(), address); err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if entry := probes.lookup(key); entry == nil || entry.endpoint != "" {
+		t.Fatalf("probe answer = %#v, want the remembered RakNet answer", entry)
+	}
+	if _, err := (AddressNetwork{Probes: probes, probeTimeout: 200 * time.Millisecond}).Status(t.Context(), closedTCPAddress(t)); !errors.Is(err, ErrNoNetherNetEndpoint) {
+		t.Fatalf("Status of a closed port = %v, want ErrNoNetherNetEndpoint", err)
+	}
+	if got := len(probes.entries); got != 1 {
+		t.Fatalf("cache holds %d answers, want only the remembered RakNet answer", got)
+	}
+}
+
+// A remembered endpoint that stops answering is forgotten, so the next check finds where the server moved.
+func TestAddressNetworkStatusForgetsAFailedEndpoint(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answerStatus(w) }))
+	t.Cleanup(server.Close)
+	address := server.Listener.Addr().String()
+	host, port := splitServerAddress(address)
+	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
+	probes := &ProbeCache{}
+	probes.store(key, "http://"+closedTCPAddress(t), true)
+	network := AddressNetwork{Probes: probes, probeHeadStart: 20 * time.Millisecond}
+
+	if _, err := network.Status(t.Context(), address); !errors.Is(err, ErrNoNetherNetEndpoint) {
+		t.Fatalf("first Status = %v, want ErrNoNetherNetEndpoint", err)
+	}
+	if entry := probes.lookup(key); entry != nil {
+		t.Fatalf("failed endpoint still remembered: %#v", entry)
+	}
+	if status, err := network.Status(t.Context(), address); err != nil || status.ServerName != "server" {
+		t.Fatalf("second Status = %+v, %v; want the server's status", status, err)
+	}
+}
+
+// An endpoint that set no status is not remembered, so a later check finds another that answers with one.
+func TestAddressNetworkStatusFindsAStatusPastAnEmptyAnswer(t *testing.T) {
+	t.Parallel()
+	var ready atomic.Bool
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, code := "", http.StatusOK
+		if r.URL.Scheme == "http" {
+			if body, code = `{"name":"server","protocol":2232}`, http.StatusOK; !ready.Load() {
+				body, code = "", http.StatusServiceUnavailable
+			}
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	network := AddressNetwork{HTTPClient: client, Probes: &ProbeCache{}, probeHeadStart: 20 * time.Millisecond}
+	const address = "status.test:25000"
+
+	if _, err := network.Status(t.Context(), address); !errors.Is(err, errNoStatus) {
+		t.Fatalf("first Status = %v, want errNoStatus", err)
+	}
+	ready.Store(true)
+	if status, err := network.Status(t.Context(), address); err != nil || status.ServerName != "server" {
+		t.Fatalf("second Status = %+v, %v; want the HTTP endpoint's status", status, err)
+	}
+}
+
+// A status found past a remembered endpoint without one leaves that endpoint for joins to dial.
+func TestAddressNetworkStatusKeepsARememberedEmptyAnswer(t *testing.T) {
+	t.Parallel()
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := ""
+		if r.URL.Scheme == "http" {
+			body = `{"name":"server","protocol":2232}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	const address = "status.test:25000"
+	host, port := splitServerAddress(address)
+	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
+	probes := &ProbeCache{}
+	remembered := probes.store(key, "https://status.test:25000", false)
+	network := AddressNetwork{HTTPClient: client, Probes: probes, probeHeadStart: 20 * time.Millisecond}
+
+	if status, err := network.Status(t.Context(), address); err != nil || status.ServerName != "server" {
+		t.Fatalf("Status = %+v, %v; want the HTTP endpoint's status", status, err)
+	}
+	if entry := probes.lookup(key); entry != remembered {
+		t.Fatalf("probe answer = %#v, want the remembered endpoint %#v", entry, remembered)
+	}
+}
