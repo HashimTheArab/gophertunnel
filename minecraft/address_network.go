@@ -390,20 +390,11 @@ func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]by
 	if probeClient == nil {
 		return nil, ErrNoNetherNetEndpoint
 	}
-	status, err := endpointStatus(choice.entry.endpoint, body)
-	if err != nil {
-		return nil, err
-	}
-	return status.RakNet(), nil
-}
-
-// endpointStatus reads the status the endpoint at base answered its probe with.
-func endpointStatus(base string, body []byte) (endpoint.Status, error) {
 	status, err := parseProbeStatus(body)
 	if err != nil {
-		return status, fmt.Errorf("%s: read status: %w", base, err)
+		return nil, fmt.Errorf("%s: read status: %w", choice.entry.endpoint, err)
 	}
-	return status, nil
+	return status.RakNet(), nil
 }
 
 // parseProbeStatus reads the server status a NetherNet endpoint answers the probe with. An empty body
