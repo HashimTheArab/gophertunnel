@@ -1970,7 +1970,7 @@ func TestAddressNetworkStatusAsksTheRememberedEndpoint(t *testing.T) {
 	}
 }
 
-// A found endpoint is remembered over a RakNet answer, which a status check neither obeys nor stores.
+// A status check probes past a RakNet answer, such as a join's fallback, and neither replaces nor stores one.
 func TestAddressNetworkStatusIgnoresRememberedRakNet(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answerStatus(w) }))
@@ -1985,14 +1985,14 @@ func TestAddressNetworkStatusIgnoresRememberedRakNet(t *testing.T) {
 	if _, err := network.Status(t.Context(), address); err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	if entry := probes.lookup(key); entry == nil || entry.endpoint != server.URL {
-		t.Fatalf("probe answer = %#v, want %q", entry, server.URL)
+	if entry := probes.lookup(key); entry == nil || entry.endpoint != "" {
+		t.Fatalf("probe answer = %#v, want the remembered RakNet answer", entry)
 	}
 	if _, err := (AddressNetwork{Probes: probes, probeTimeout: 200 * time.Millisecond}).Status(t.Context(), closedTCPAddress(t)); !errors.Is(err, ErrNoNetherNetEndpoint) {
 		t.Fatalf("Status of a closed port = %v, want ErrNoNetherNetEndpoint", err)
 	}
 	if got := len(probes.entries); got != 1 {
-		t.Fatalf("cache holds %d answers, want only the found endpoint", got)
+		t.Fatalf("cache holds %d answers, want only the remembered RakNet answer", got)
 	}
 }
 
@@ -2016,5 +2016,30 @@ func TestAddressNetworkStatusForgetsAFailedEndpoint(t *testing.T) {
 	}
 	if status, err := network.Status(t.Context(), address); err != nil || status.ServerName != "server" {
 		t.Fatalf("second Status = %+v, %v; want the server's status", status, err)
+	}
+}
+
+// An endpoint that set no status is not remembered, so a later check finds another that answers with one.
+func TestAddressNetworkStatusFindsAStatusPastAnEmptyAnswer(t *testing.T) {
+	t.Parallel()
+	var ready atomic.Bool
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, code := "", http.StatusOK
+		if r.URL.Scheme == "http" {
+			if body, code = `{"name":"server","protocol":2232}`, http.StatusOK; !ready.Load() {
+				body, code = "", http.StatusServiceUnavailable
+			}
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	network := AddressNetwork{HTTPClient: client, Probes: &ProbeCache{}, probeHeadStart: 20 * time.Millisecond}
+	const address = "status.test:25000"
+
+	if _, err := network.Status(t.Context(), address); !errors.Is(err, errNoStatus) {
+		t.Fatalf("first Status = %v, want errNoStatus", err)
+	}
+	ready.Store(true)
+	if status, err := network.Status(t.Context(), address); err != nil || status.ServerName != "server" {
+		t.Fatalf("second Status = %+v, %v; want the HTTP endpoint's status", status, err)
 	}
 }

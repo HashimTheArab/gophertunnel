@@ -127,15 +127,18 @@ func (n AddressNetwork) Select(ctx context.Context, address string) (Network, er
 
 // resolveProbe returns the answer Select dials by: the one Probes remembers, asked again first, or a
 // fresh probe it stores, with the body and the client whose network ID the offer must reuse.
-// statusOnly ignores a remembered RakNet answer and, on failure, forgets the answer instead of storing RakNet.
+// statusOnly probes past a remembered RakNet answer or endpoint without a status and leaves either
+// in place, stores only an endpoint with a status, and on failure forgets the answer instead of
+// storing RakNet.
 func (n AddressNetwork) resolveProbe(ctx context.Context, address string, statusOnly bool) (choice probeChoice, body []byte, probeClient *endpoint.Client, err error) {
 	info := n.probeClientInfo()
 	host, port := splitServerAddress(address)
 	choice = rememberedChoice(n.Probes, host, port, info)
-	if choice.rakNet() {
-		if !statusOnly {
-			return choice, nil, nil, nil
-		}
+	rakNet := choice.rakNet()
+	switch {
+	case rakNet && !statusOnly:
+		return choice, nil, nil, nil
+	case statusOnly && choice.entry != nil && !choice.entry.status:
 		choice.entry = nil
 	}
 	batches := probeBatches(host, port)
@@ -167,7 +170,11 @@ func (n AddressNetwork) resolveProbe(ctx context.Context, address string, status
 		return choice, nil, nil, nil
 	}
 	if choice.entry == nil {
-		choice.entry = n.Probes.store(choice.key, found, status)
+		if statusOnly && (rakNet || !status) {
+			// A RakNet answer may be a join's fallback, and an endpoint without a status would hide one with it.
+			choice.cache = nil
+		}
+		choice.entry = choice.cache.store(choice.key, found, status)
 	}
 	return choice, body, probeClient, nil
 }
@@ -405,8 +412,9 @@ func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]by
 }
 
 // Status returns the status of the NetherNet HTTP signaling endpoint for address, found as Select
-// finds it, except that it ignores a remembered RakNet answer, stores none and forgets a remembered
-// endpoint that fails, so a server that was down is probed afresh on the next call.
+// finds it, except that it probes past a remembered RakNet answer or endpoint that set no status,
+// leaving it in place, remembers only an endpoint that answered with a status, and forgets a
+// remembered endpoint that fails, so a server that was down is probed afresh on the next call.
 func (n AddressNetwork) Status(ctx context.Context, address string) (endpoint.Status, error) {
 	choice, body, probeClient, err := n.resolveProbe(ctx, address, true)
 	if err != nil {
