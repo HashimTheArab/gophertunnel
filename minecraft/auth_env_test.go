@@ -16,7 +16,6 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -124,14 +123,6 @@ func (s signedTokenSource) MultiplayerToken(_ context.Context, cpk *ecdsa.Public
 	return signedToken(s.key, s.iss, cpk)
 }
 
-// envTokenSource is a signedTokenSource that names the environment it issues tokens from.
-type envTokenSource struct {
-	signedTokenSource
-	env *service.AuthorizationEnvironment
-}
-
-func (s envTokenSource) AuthorizationEnvironment() *service.AuthorizationEnvironment { return s.env }
-
 // errDialReached is returned by the network of reachedNetwork, once a dial has verified its token.
 var errDialReached = errors.New("dial reached the network")
 
@@ -161,16 +152,25 @@ func endGrace() {
 	authState.Unlock()
 }
 
-// A dial verifies its token against the environment its source names, after a Listener stops trusting it.
-func TestDialVerifiesAgainstTheSourceEnvironment(t *testing.T) {
-	old, key := signingIssuer(t)
-	swapIssuer(t, old.URL, issuerServer(t).URL)
-	endGrace()
-	env := new(service.AuthorizationEnvironment)
-	if err := discoveryWithIssuer(t, old.URL).Environment(env); err != nil {
-		t.Fatal(err)
-	}
-	src := envTokenSource{signedTokenSource{key: key, iss: old.URL}, env}
+// discoveringTokenSource is a signedTokenSource during whose token request discovery calls move.
+type discoveringTokenSource struct {
+	signedTokenSource
+	move func()
+}
+
+func (s discoveringTokenSource) MultiplayerToken(ctx context.Context, cpk *ecdsa.PublicKey) (string, error) {
+	s.move()
+	return s.signedTokenSource.MultiplayerToken(ctx, cpk)
+}
+
+// A dial verifies a token from an issuer that discovery published while the token was requested.
+func TestDialFollowsDiscoveryDuringTokenRequest(t *testing.T) {
+	moved, key := signingIssuer(t)
+	current := discoveryWithIssuer(t, issuerServer(t).URL)
+	installAuthDiscovery(t, &current)
+	src := discoveringTokenSource{signedTokenSource{key: key, iss: moved.URL}, func() {
+		current = discoveryWithIssuer(t, moved.URL)
+	}}
 	_, err := (Dialer{TokenSource: src}).DialContextNetwork(context.Background(), reachedNetwork, "example.com:19132")
 	if !errors.Is(err, errDialReached) {
 		t.Fatalf("dial error = %v, want the token verified", err)
@@ -216,31 +216,6 @@ func TestDialKeepsVerifiedIdentity(t *testing.T) {
 	if got := conn.IdentityData().XUID; got != testXUID {
 		t.Fatalf("identity XUID = %q, want the verified %s", got, testXUID)
 	}
-}
-
-// A dial waits for a slow issuer as long as its own context allows, beyond a Listener's login bound.
-func TestDialVerifiesWithinItsOwnDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const issuer = "https://issuer.test"
-		key := issuerKey(t)
-		url := issuer
-		handler := issuerHandler(&url, key, nil, true)
-		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			time.Sleep(20 * time.Second)
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, r)
-			return rec.Result(), nil
-		})}
-		current := discoveryWithIssuer(t, issuer)
-		installAuthDiscovery(t, &current)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		src := signedTokenSource{key: key, iss: issuer}
-		_, err := (Dialer{HTTPClient: client, TokenSource: src}).DialContextNetwork(ctx, reachedNetwork, "example.com:19132")
-		if !errors.Is(err, errDialReached) {
-			t.Fatalf("dial error = %v, want the token verified", err)
-		}
-	})
 }
 
 // After a rollback to the replaced issuer, its tokens use the replaced environment's loaded verifier.

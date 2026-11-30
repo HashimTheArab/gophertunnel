@@ -486,7 +486,7 @@ func newerDiscovery(d, seen *service.Discovery) bool {
 // authVerifier verifies a multiplayer token against the trusted authorization environment that issued it,
 // following discovery: the current one, one being loaded, or the one the last swap replaced.
 type authVerifier struct {
-	client *http.Client // the Listener's client, else the one the environment was built with
+	client *http.Client // the Dialer's or Listener's client, else the one the environment was built with
 }
 
 // Verify implements [login.TokenVerifier].
