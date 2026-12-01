@@ -209,6 +209,30 @@ func (x ItemEntry) SlotCapabilities() ItemSlotCapabilities {
 	return caps
 }
 
+// FoodUseDuration returns the number of ticks the client takes to consume the item. It is 0 if the item entry does
+// not declare the item as food, or declares no usable duration.
+func (x ItemEntry) FoodUseDuration() int32 {
+	components, _ := x.Data["components"].(map[string]any)
+	if _, food := components["minecraft:food"].(map[string]any); !food {
+		return 0
+	}
+	if x.Version != ItemEntryVersionDataDriven {
+		ticks, _ := components["minecraft:use_duration"].(int32)
+		return max(ticks, 0)
+	}
+	// The client applies use modifiers after item properties, even if they declare no duration.
+	if modifiers, ok := components["minecraft:use_modifiers"].(map[string]any); ok {
+		seconds, _ := modifiers["use_duration"].(float32)
+		if ticks := seconds * 20; ticks > 0 && ticks < 1<<31 {
+			return int32(ticks)
+		}
+		return 0
+	}
+	properties, _ := components["item_properties"].(map[string]any)
+	ticks, _ := properties["use_duration"].(int32)
+	return max(ticks, 0)
+}
+
 func itemComponentBool(value any) (bool, bool) {
 	switch value := value.(type) {
 	case bool:
