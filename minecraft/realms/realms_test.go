@@ -291,3 +291,16 @@ func TestEnvironmentRejectsUnusableServiceURI(t *testing.T) {
 		}
 	}
 }
+
+// An invite code that names no Realm is reported as ErrRealmNotFound, not as a bare HTTP error.
+func TestClientRealmUnknownCode(t *testing.T) {
+	c := &Client{requestFunc: func(_ context.Context, method, path string, _ []byte) ([]byte, int, error) {
+		if method != http.MethodGet || path != "/worlds/v1/link/badcode" {
+			t.Fatalf("request = %s %s", method, path)
+		}
+		return nil, http.StatusNotFound, httpResponseError(http.StatusNotFound, nil)
+	}}
+	if _, err := c.Realm(context.Background(), "badcode"); !errors.Is(err, ErrRealmNotFound) {
+		t.Fatalf("Realm error = %v, want ErrRealmNotFound", err)
+	}
+}

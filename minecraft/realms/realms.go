@@ -522,10 +522,13 @@ func httpResponseError(statusCode int, body []byte) error {
 	return fmt.Errorf("HTTP Error: %d", statusCode)
 }
 
-// Realm gets a realm by its invite code.
+// Realm gets a realm by its invite code, or ErrRealmNotFound for a code that names none.
 func (c *Client) Realm(ctx context.Context, code string) (Realm, error) {
-	body, _, err := c.requestGet(ctx, fmt.Sprintf("/worlds/v1/link/%s", code))
+	body, status, err := c.requestGet(ctx, fmt.Sprintf("/worlds/v1/link/%s", code))
 	if err != nil {
+		if status == http.StatusNotFound {
+			return Realm{}, ErrRealmNotFound
+		}
 		return Realm{}, err
 	}
 
