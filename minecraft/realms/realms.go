@@ -416,7 +416,8 @@ func (r *Client) send(ctx context.Context, method, path string, requestBody []by
 	return r.sendWithOptions(ctx, method, path, requestBody, clientVersion, authclient.RetryOptions{})
 }
 
-// sendWithOptions performs one version-pinned Realms request using the supplied HTTP retry policy.
+// sendWithOptions performs one version-pinned Realms request using the supplied HTTP retry policy. A non-zero
+// status with an error means the whole response arrived and the status itself is the error.
 func (r *Client) sendWithOptions(ctx context.Context, method, path string, requestBody []byte, clientVersion string, retryOptions authclient.RetryOptions) (body []byte, status int, err error) {
 	if path == "" {
 		return nil, 0, fmt.Errorf("path is empty")
@@ -457,7 +458,7 @@ func (r *Client) sendWithOptions(ctx context.Context, method, path string, reque
 
 	body, err = io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, resp.StatusCode, err
+		return nil, 0, err
 	}
 
 	if resp.StatusCode == statusRetryWith || resp.StatusCode >= 400 {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/df-mc/go-xsapi/v2/xal/xasu"
 	"github.com/df-mc/go-xsapi/v2/xal/xsts"
+	"github.com/sandertv/gophertunnel/minecraft/auth"
 	"github.com/sandertv/gophertunnel/minecraft/service"
 	"golang.org/x/oauth2"
 )
@@ -302,5 +303,28 @@ func TestClientRealmUnknownCode(t *testing.T) {
 	}}
 	if _, err := c.Realm(context.Background(), "badcode"); !errors.Is(err, ErrRealmNotFound) {
 		t.Fatalf("Realm error = %v, want ErrRealmNotFound", err)
+	}
+}
+
+// A 404 whose body is cut off is a failed lookup, not proof that the invite code names no Realm.
+func TestClientRealmTruncatedNotFound(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = buf.WriteString("HTTP/1.1 404 Not Found\r\nContent-Length: 100\r\n\r\npartial")
+		_ = buf.Flush()
+		_ = conn.Close()
+	}))
+	defer server.Close()
+	c := &Client{httpClient: server.Client(), baseURL: server.URL, xblToken: &auth.XBLToken{AuthorizationToken: &xsts.Token{
+		Token:         "stub",
+		NotAfter:      time.Now().Add(time.Hour),
+		DisplayClaims: xsts.DisplayClaims{UserInfo: []xsts.UserInfo{{UserInfo: xasu.UserInfo{UserHash: "stub"}}}},
+	}}}
+	if _, err := c.Realm(context.Background(), "code"); err == nil || errors.Is(err, ErrRealmNotFound) {
+		t.Fatalf("Realm error = %v, want the body read error", err)
 	}
 }
