@@ -313,6 +313,18 @@ func TestPacketHold_DelayChangeReturnsReleaseFailure(t *testing.T) {
 	}
 }
 
+func TestPacketHold_StartingADelayKeepsTheSendFailure(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	conn.delay.w = failingWriter{}
+	if err := testHold(conn, &conn.holds.delayed).SetDelay(time.Hour); err != nil {
+		t.Fatalf("SetDelay: %v", err)
+	}
+	err := conn.WritePacketImmediate(testPacket(700))
+	if opErr, ok := err.(*net.OpError); !ok || !errors.Is(opErr.Err, net.ErrClosed) {
+		t.Fatalf("WritePacketImmediate = %#v, want a *net.OpError wrapping net.ErrClosed", err)
+	}
+}
+
 // shortWriter simulates a transport that accepts only part of a batch without reporting an error.
 type shortWriter struct{}
 

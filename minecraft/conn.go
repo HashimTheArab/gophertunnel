@@ -1216,7 +1216,9 @@ func (conn *Conn) flushLocked() error {
 	err := conn.submitBufferedLocked()
 	if next := conn.delayNext; next > 0 {
 		conn.delayNext = 0
-		err = errors.Join(err, conn.delay.set(next))
+		if setErr := conn.delay.set(next); err == nil {
+			err = conn.handleEncodeError(setErr, "flush")
+		}
 	}
 	return err
 }
