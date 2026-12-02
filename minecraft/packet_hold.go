@@ -99,9 +99,9 @@ func (h *PacketHold) Set(rule PacketHoldRule) error {
 // SetDelay holds everything the Conn sends, raw writes included, for delay after the flush that submits
 // it, in the order it was sent. A delay turned on starts at the next Flush or WritePacketImmediate, once
 // the pending batch it submits has been sent, so packets written before it, in the batch being built, are
-// not held and the batch is not split. A lower delay applies to what is sent afterwards, and zero sends everything delayed
-// now. It returns ErrPacketHoldInUse if another hold on the Conn already delays, any failure sending
-// delayed packets, and net.ErrClosed once the Conn shuts down.
+// not held and the batch is not split. A lower delay applies to what is sent afterwards, and zero sends
+// everything delayed now. It returns ErrPacketHoldInUse if another hold on the Conn already delays, any
+// failure sending delayed packets, and net.ErrClosed once the Conn shuts down.
 func (h *PacketHold) SetDelay(delay time.Duration) error {
 	if h == nil {
 		return nil
