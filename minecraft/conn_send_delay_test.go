@@ -91,6 +91,28 @@ func TestConn_SendDelayHoldsFlushedPacketsUntilDue(t *testing.T) {
 	}
 }
 
+func TestConn_SendDelayStartsAfterThePendingBatch(t *testing.T) {
+	conn, ids := newSendDelayConn(t)
+	if err := conn.WritePacket(testPacket(700)); err != nil {
+		t.Fatalf("WritePacket: %v", err)
+	}
+	if err := testHold(conn, &conn.holds.delayed).SetDelay(time.Hour); err != nil {
+		t.Fatalf("SetDelay: %v", err)
+	}
+	if err := conn.WritePacket(testPacket(701)); err != nil {
+		t.Fatalf("WritePacket: %v", err)
+	}
+	mustFlush(t, conn)
+	expectSent(t, ids, 700, time.Second)
+	expectSent(t, ids, 701, time.Second)
+
+	if err := conn.WritePacket(testPacket(702)); err != nil {
+		t.Fatalf("WritePacket: %v", err)
+	}
+	mustFlush(t, conn)
+	expectNothingSent(t, ids, 100*time.Millisecond)
+}
+
 func TestConn_SendDelayLeavesUnflushedPacketsToTheOwner(t *testing.T) {
 	conn, ids := newSendDelayConn(t)
 	setSendDelay(conn, 50*time.Millisecond)

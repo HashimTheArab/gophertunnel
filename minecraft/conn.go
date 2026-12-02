@@ -335,8 +335,11 @@ type Conn struct {
 	// encMu serializes encoder state changes and batch submissions (enc.Encode).
 	// Lock order (when both are needed): encMu → sendMu.
 	encMu sync.Mutex
-	// delayMu serializes PacketHold delay changes. Lock order: delayMu → sendMu.
-	delayMu           sync.Mutex
+	// delayMu serializes PacketHold delay changes. Lock order: delayMu → encMu → sendMu.
+	delayMu sync.Mutex
+	// delayNext is a delay a PacketHold turned on, which the next Flush starts after submitting its batch.
+	// Guarded by encMu.
+	delayNext         time.Duration
 	writeObserver     WriteObserver
 	queueObserver     QueueObserver
 	bufferedObservers []packetCompletion
@@ -1189,8 +1192,9 @@ func (conn *Conn) Read(b []byte) (n int, err error) {
 }
 
 // Flush submits the currently buffered packets to the batch encoder. Encoded batches still wait for any
-// PacketHold delay before reaching the transport; Flush does not bypass that delay. It returns
-// any earlier send failure, even when no packets are buffered.
+// PacketHold delay before reaching the transport; Flush does not bypass that delay. A delay turned on since
+// the last Flush starts once this batch is submitted. It returns any earlier send failure, even when no
+// packets are buffered.
 func (conn *Conn) Flush() error {
 	if conn.ctx == nil {
 		return net.ErrClosed
@@ -1203,7 +1207,12 @@ func (conn *Conn) Flush() error {
 
 	conn.encMu.Lock()
 	defer conn.encMu.Unlock()
-	return conn.flushLocked()
+	err := conn.flushLocked()
+	if next := conn.delayNext; next > 0 {
+		conn.delayNext = 0
+		err = errors.Join(err, conn.delay.set(next))
+	}
+	return err
 }
 
 // flushLocked detaches and encodes the pending batch, then retains its slice for reuse. The caller holds

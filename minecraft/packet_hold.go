@@ -97,9 +97,11 @@ func (h *PacketHold) Set(rule PacketHoldRule) error {
 }
 
 // SetDelay holds everything the Conn sends, raw writes included, for delay after the flush that submits
-// it, in the order it was sent. A lower delay applies to what is sent afterwards, and zero sends
-// everything delayed now. It returns ErrPacketHoldInUse if another hold on the Conn already delays, any
-// failure sending delayed packets, and net.ErrClosed once the Conn shuts down.
+// it, in the order it was sent. A delay turned on starts at the next Flush, once the batch that Flush
+// submits has been sent, so packets written before it, in the batch being built, are not held and the
+// batch is not split. A lower delay applies to what is sent afterwards, and zero sends everything delayed
+// now. It returns ErrPacketHoldInUse if another hold on the Conn already delays, any failure sending
+// delayed packets, and net.ErrClosed once the Conn shuts down.
 func (h *PacketHold) SetDelay(delay time.Duration) error {
 	if h == nil {
 		return nil
@@ -108,6 +110,8 @@ func (h *PacketHold) SetDelay(delay time.Duration) error {
 	conn := h.conn
 	conn.delayMu.Lock()
 	defer conn.delayMu.Unlock()
+	conn.encMu.Lock()
+	defer conn.encMu.Unlock()
 	conn.sendMu.Lock()
 	err := h.claimLocked(&conn.holds.delayed, delay > 0)
 	conn.sendMu.Unlock()
@@ -115,6 +119,11 @@ func (h *PacketHold) SetDelay(delay time.Duration) error {
 		return err
 	}
 	h.delay = delay
+	if delay > 0 && conn.delay.delay.Load() == 0 {
+		conn.delayNext = delay
+		return nil
+	}
+	conn.delayNext = 0
 	// Publishing can write to the transport, so it runs without sendMu.
 	err = conn.delay.set(delay)
 	conn.sendMu.Lock()
