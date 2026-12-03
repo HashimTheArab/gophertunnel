@@ -1015,8 +1015,6 @@ func TestAddressNetworkJoinsRakNetWhenCachedEndpointStopsAnswering(t *testing.T)
 	}
 }
 
-// A Dialer joining by address names the endpoint the probe chose in its login, with the port repeated
-// so servers on gophertunnel v1.63.0 and older accept it.
 // A login names the server by the probed URL followed by the dialed port, as vanilla does, so a
 // URL with its own port repeats it.
 func TestNetherNetHTTPLoginAddressAppendsTheDialedPort(t *testing.T) {
@@ -1027,6 +1025,7 @@ func TestNetherNetHTTPLoginAddressAppendsTheDialedPort(t *testing.T) {
 		{"https://play.example.com", "play.example.com", "https://play.example.com:19132"},
 		{"https://[::1]:19133", "[::1]:19133", "https://[::1]:19133:19133"},
 		{"http://127.0.0.1:19133", "unused:1", "http://127.0.0.1:19133:19133"},
+		{"http://fixture.test?realm=example", "unused:1", "http://fixture.test:1?realm=example"},
 	} {
 		if got := (NetherNetHTTP{URL: c.url}).loginAddress(c.address); got != c.want {
 			t.Errorf("loginAddress(%q) with URL %q = %q, want %q", c.address, c.url, got, c.want)
@@ -1034,6 +1033,7 @@ func TestNetherNetHTTPLoginAddressAppendsTheDialedPort(t *testing.T) {
 	}
 }
 
+// A Dialer joining by address names the endpoint the probe chose in its login, as vanilla does.
 func TestDialerSendsChosenEndpointAsServerAddress(t *testing.T) {
 	t.Parallel()
 	signaling := endpoint.HandlerConfig{Logger: slog.New(slog.DiscardHandler)}.New()

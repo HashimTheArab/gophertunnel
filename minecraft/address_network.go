@@ -302,17 +302,22 @@ func (p probeChoice) replace(next *probeEntry) probeChoice {
 }
 
 // loginAddress returns the server address a vanilla client puts in its login after joining this
-// endpoint for address: the URL, then its port, or for a URL without one the port address names,
-// 19132 when it names none. A probed URL with a port always has the dialed one.
+// endpoint for address: the URL followed by its port, or for a URL without one the URL with the
+// port address names, 19132 when it names none. A probed URL with a port always has the dialed one.
 func (n NetherNetHTTP) loginAddress(address string) string {
-	if u, err := url.Parse(n.URL); err == nil && u.Port() != "" {
-		return n.URL + ":" + u.Port()
+	u, err := url.Parse(n.URL)
+	if err != nil {
+		return n.URL
+	}
+	if p := u.Port(); p != "" {
+		return n.URL + ":" + p
 	}
 	_, port := splitServerAddress(address)
 	if port == 0 {
 		port = defaultServerPort
 	}
-	return n.URL + ":" + strconv.Itoa(int(port))
+	u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(int(port)))
+	return u.String()
 }
 
 // probedRakNet is the RakNet a probe chose; a failed dial forgets that choice.
