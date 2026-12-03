@@ -302,8 +302,12 @@ func (p probeChoice) replace(next *probeEntry) probeChoice {
 }
 
 // loginAddress returns the server address a vanilla client puts in its login after joining this
-// endpoint for address: the URL as probed, then the port address names, 19132 when it names none.
+// endpoint for address: the URL, then its port, or for a URL without one the port address names,
+// 19132 when it names none. A probed URL with a port always has the dialed one.
 func (n NetherNetHTTP) loginAddress(address string) string {
+	if u, err := url.Parse(n.URL); err == nil && u.Port() != "" {
+		return n.URL + ":" + u.Port()
+	}
 	_, port := splitServerAddress(address)
 	if port == 0 {
 		port = defaultServerPort

@@ -1026,6 +1026,7 @@ func TestNetherNetHTTPLoginAddressAppendsTheDialedPort(t *testing.T) {
 		{"https://play.example.com", "play.example.com:19132", "https://play.example.com:19132"},
 		{"https://play.example.com", "play.example.com", "https://play.example.com:19132"},
 		{"https://[::1]:19133", "[::1]:19133", "https://[::1]:19133:19133"},
+		{"http://127.0.0.1:19133", "unused:1", "http://127.0.0.1:19133:19133"},
 	} {
 		if got := (NetherNetHTTP{URL: c.url}).loginAddress(c.address); got != c.want {
 			t.Errorf("loginAddress(%q) with URL %q = %q, want %q", c.address, c.url, got, c.want)
