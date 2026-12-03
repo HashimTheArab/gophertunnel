@@ -301,8 +301,7 @@ func (p probeChoice) replace(next *probeEntry) probeChoice {
 	return p
 }
 
-// loginAddress returns the server address a vanilla client puts in its login after joining this
-// endpoint: the URL, with its port.
+// loginAddress returns the address a login names this endpoint by: the URL, with its port.
 func (n NetherNetHTTP) loginAddress() string {
 	return explicitPort(n.URL)
 }

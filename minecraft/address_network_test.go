@@ -1015,7 +1015,8 @@ func TestAddressNetworkJoinsRakNetWhenCachedEndpointStopsAnswering(t *testing.T)
 	}
 }
 
-// A Dialer joining by address names the endpoint the probe chose in its login, as vanilla does.
+// A Dialer joining by address names the endpoint the probe chose in its login, with the port repeated
+// so servers on gophertunnel v1.63.0 and older accept it.
 func TestDialerSendsChosenEndpointAsServerAddress(t *testing.T) {
 	t.Parallel()
 	signaling := endpoint.HandlerConfig{Logger: slog.New(slog.DiscardHandler)}.New()
@@ -1055,7 +1056,8 @@ func TestDialerSendsChosenEndpointAsServerAddress(t *testing.T) {
 			t.Fatal("listener stopped before a client joined")
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		if got, want := conn.ClientData().ServerAddress, server.URL; got != want {
+		_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+		if got, want := conn.ClientData().ServerAddress, server.URL+":"+port; got != want {
 			t.Fatalf("login ServerAddress = %q, want %q", got, want)
 		}
 	case <-ctx.Done():
