@@ -301,9 +301,14 @@ func (p probeChoice) replace(next *probeEntry) probeChoice {
 	return p
 }
 
-// loginAddress returns the address a login names this endpoint by: the URL, with its port.
-func (n NetherNetHTTP) loginAddress() string {
-	return explicitPort(n.URL)
+// loginAddress returns the server address a vanilla client puts in its login after joining this
+// endpoint for address: the URL as probed, then the port address names, 19132 when it names none.
+func (n NetherNetHTTP) loginAddress(address string) string {
+	_, port := splitServerAddress(address)
+	if port == 0 {
+		port = defaultServerPort
+	}
+	return n.URL + ":" + strconv.Itoa(int(port))
 }
 
 // probedRakNet is the RakNet a probe chose; a failed dial forgets that choice.

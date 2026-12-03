@@ -1017,6 +1017,22 @@ func TestAddressNetworkJoinsRakNetWhenCachedEndpointStopsAnswering(t *testing.T)
 
 // A Dialer joining by address names the endpoint the probe chose in its login, with the port repeated
 // so servers on gophertunnel v1.63.0 and older accept it.
+// A login names the server by the probed URL followed by the dialed port, as vanilla does, so a
+// URL with its own port repeats it.
+func TestNetherNetHTTPLoginAddressAppendsTheDialedPort(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ url, address, want string }{
+		{"http://play.example.com:19132", "play.example.com:19132", "http://play.example.com:19132:19132"},
+		{"https://play.example.com", "play.example.com:19132", "https://play.example.com:19132"},
+		{"https://play.example.com", "play.example.com", "https://play.example.com:19132"},
+		{"https://[::1]:19133", "[::1]:19133", "https://[::1]:19133:19133"},
+	} {
+		if got := (NetherNetHTTP{URL: c.url}).loginAddress(c.address); got != c.want {
+			t.Errorf("loginAddress(%q) with URL %q = %q, want %q", c.address, c.url, got, c.want)
+		}
+	}
+}
+
 func TestDialerSendsChosenEndpointAsServerAddress(t *testing.T) {
 	t.Parallel()
 	signaling := endpoint.HandlerConfig{Logger: slog.New(slog.DiscardHandler)}.New()
@@ -1132,7 +1148,7 @@ func TestNetherNetHTTPProbesTheAddressWithoutURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Select: %v", err)
 	}
-	if n, ok := selected.(NetherNetHTTP); !ok || n.URL != server.URL || n.loginAddress() != server.URL {
+	if n, ok := selected.(NetherNetHTTP); !ok || n.URL != server.URL {
 		t.Fatalf("Select = %#v, want the probed %q", selected, server.URL)
 	}
 	conn, err := network.DialContext(ctx, server.Listener.Addr().String())

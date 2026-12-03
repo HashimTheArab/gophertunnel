@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -355,8 +354,8 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 				err = &TransportError{Network: selected, Err: err}
 			}
 		}()
-		if l, ok := network.(interface{ loginAddress() string }); ok {
-			loginAddress = l.loginAddress()
+		if l, ok := network.(interface{ loginAddress(string) string }); ok {
+			loginAddress = l.loginAddress(address)
 		}
 	}
 
@@ -580,24 +579,10 @@ func loginDeviceOS(os protocol.DeviceOS) protocol.DeviceOS {
 	return os
 }
 
-// serverAddress returns the address in the form clients report it in their login request. For
-// networks addressed by a URL, such as NetherNet, the port is repeated after the URL:
-// 'https://<host>:<port>:<port>'. Servers on gophertunnel v1.63.0 and older refuse the URL alone.
-func serverAddress(address string) string {
-	if !strings.Contains(address, "://") {
-		return address
-	}
-	u, err := url.Parse(address)
-	if err != nil || u.Port() == "" {
-		return address
-	}
-	return address + ":" + u.Port()
-}
-
 // defaultClientData edits the ClientData passed to have defaults set to all fields that were left unchanged.
 func defaultClientData(address, username string, d *login.ClientData) {
 	if d.ServerAddress == "" {
-		d.ServerAddress = serverAddress(address)
+		d.ServerAddress = address
 	}
 	if d.ThirdPartyName == "" {
 		d.ThirdPartyName = username
