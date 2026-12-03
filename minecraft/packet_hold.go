@@ -110,14 +110,14 @@ func (h *PacketHold) SetDelay(delay time.Duration) error {
 	conn := h.conn
 	conn.delayMu.Lock()
 	defer conn.delayMu.Unlock()
-	conn.encMu.Lock()
-	defer conn.encMu.Unlock()
 	conn.sendMu.Lock()
 	err := h.claimLocked(&conn.holds.delayed, delay > 0)
 	conn.sendMu.Unlock()
 	if err != nil || delay == h.delay {
 		return err
 	}
+	conn.encMu.Lock()
+	defer conn.encMu.Unlock()
 	h.delay = delay
 	if delay > 0 && conn.delay.delay.Load() == 0 {
 		conn.delayNext = delay

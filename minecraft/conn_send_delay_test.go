@@ -394,6 +394,35 @@ func TestConn_CloseSendsPacketsHeldBySendDelay(t *testing.T) {
 	}
 }
 
+// A delay change during a Close stuck flushing to a peer that stopped reading returns at once.
+func TestPacketHold_SetDelayDuringAStuckCloseReturns(t *testing.T) {
+	client, peer := net.Pipe()
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = peer.Close()
+	})
+	conn := newConn(client, nil, slog.New(internal.DiscardHandler{}), DefaultProtocol, -1, false)
+	t.Cleanup(func() { _ = conn.Abort() })
+	if err := conn.WritePacket(testPacket(700)); err != nil {
+		t.Fatalf("WritePacket: %v", err)
+	}
+	go func() { _ = conn.Close() }()
+	if _, err := peer.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("Close never flushed: %v", err)
+	}
+
+	set := make(chan error, 1)
+	go func() { set <- testHold(conn, &conn.holds.delayed).SetDelay(time.Second) }()
+	select {
+	case err := <-set:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("SetDelay = %v, want net.ErrClosed", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SetDelay waited for Close's flush")
+	}
+}
+
 // A manual rule change leaves the delay writer alone, so it never reports that writer's earlier failure.
 func TestPacketHold_ManualSetSkipsTheDelayWriter(t *testing.T) {
 	conn, _ := newSendDelayConn(t)
