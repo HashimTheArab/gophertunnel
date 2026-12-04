@@ -671,8 +671,8 @@ func splitServerAddress(address string) (string, uint16) {
 // never falls back to RakNet. When URL is empty, the endpoint is the one ProbeNetherNet finds for
 // the dial address, and a server without one fails with ErrNoNetherNetEndpoint.
 type NetherNetHTTP struct {
-	// URL is the endpoint's base URL, such as https://play.example.com:19132. When set, the dial
-	// address is ignored and nothing is probed.
+	// URL is the endpoint's base URL, such as https://play.example.com:19132. When set, nothing is
+	// probed, and the dial address only gives the login its port when URL has none.
 	URL string
 	// NetherNet configures the dial; its Signaling and DialSignaling are replaced by the endpoint's.
 	NetherNet NetherNet
