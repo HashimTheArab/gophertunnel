@@ -115,7 +115,7 @@ func (e *TransportError) Unwrap() error { return e.Err }
 // Select returns the network to dial address with: RakNet, or NetherNet bound to the endpoint
 // that answered the probe. It fails only when ctx ends first.
 func (n AddressNetwork) Select(ctx context.Context, address string) (Network, error) {
-	choice, _, probeClient, err := n.resolveProbe(ctx, address)
+	choice, _, probeClient, err := n.resolveProbe(ctx, address, false)
 	if err != nil {
 		return nil, err
 	}
@@ -127,12 +127,19 @@ func (n AddressNetwork) Select(ctx context.Context, address string) (Network, er
 
 // resolveProbe returns the answer Select dials by: the one Probes remembers, asked again first, or a
 // fresh probe it stores, with the body and the client whose network ID the offer must reuse.
-func (n AddressNetwork) resolveProbe(ctx context.Context, address string) (choice probeChoice, body []byte, probeClient *endpoint.Client, err error) {
+// statusOnly probes past a remembered RakNet answer or endpoint without a status and leaves either
+// in place, stores only an endpoint with a status, and on failure forgets the answer instead of
+// storing RakNet.
+func (n AddressNetwork) resolveProbe(ctx context.Context, address string, statusOnly bool) (choice probeChoice, body []byte, probeClient *endpoint.Client, err error) {
 	info := n.probeClientInfo()
 	host, port := splitServerAddress(address)
 	choice = rememberedChoice(n.Probes, host, port, info)
-	if choice.rakNet() {
+	if choice.rakNet() && !statusOnly {
 		return choice, nil, nil, nil
+	}
+	if statusOnly && choice.entry != nil && !choice.entry.status {
+		// Joins dial by this answer, which for RakNet may be a join's fallback: probe past it, storing nothing.
+		choice.cache, choice.entry = nil, nil
 	}
 	batches := probeBatches(host, port)
 	if choice.entry != nil {
@@ -154,13 +161,20 @@ func (n AddressNetwork) resolveProbe(ctx context.Context, address string) (choic
 		if ctx.Err() != nil {
 			return choice, nil, nil, ctx.Err()
 		}
+		if statusOnly {
+			return choice.replace(nil), nil, nil, nil
+		}
 		if choice.entry == nil {
 			choice.entry = n.Probes.store(choice.key, "", false)
 		}
 		return choice, nil, nil, nil
 	}
 	if choice.entry == nil {
-		choice.entry = n.Probes.store(choice.key, found, status)
+		if statusOnly && !status {
+			// An endpoint without a status would hide one with it.
+			choice.cache = nil
+		}
+		choice.entry = choice.cache.store(choice.key, found, status)
 	}
 	return choice, body, probeClient, nil
 }
@@ -288,9 +302,22 @@ func (p probeChoice) replace(next *probeEntry) probeChoice {
 }
 
 // loginAddress returns the server address a vanilla client puts in its login after joining this
-// endpoint: the URL, with its port.
-func (n NetherNetHTTP) loginAddress() string {
-	return explicitPort(n.URL)
+// endpoint for address: the URL followed by its port, or for a URL without one the URL with the
+// port address names, 19132 when it names none. A probed URL with a port always has the dialed one.
+func (n NetherNetHTTP) loginAddress(address string) string {
+	u, err := url.Parse(n.URL)
+	if err != nil {
+		return n.URL
+	}
+	if p := u.Port(); p != "" {
+		return n.URL + ":" + p
+	}
+	_, port := splitServerAddress(address)
+	if port == 0 {
+		port = defaultServerPort
+	}
+	u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(int(port)))
+	return u.String()
 }
 
 // probedRakNet is the RakNet a probe chose; a failed dial forgets that choice.
@@ -376,23 +403,49 @@ func (n AddressNetwork) PingContext(ctx context.Context, address string) ([]byte
 	return nil, errors.Join(errs...)
 }
 
-// errNoNetherNetEndpoint is pingNetherNet's answer for a server no endpoint answers for.
-var errNoNetherNetEndpoint = errors.New("minecraft: no NetherNet HTTP signaling endpoint answered")
+// ErrNoNetherNetEndpoint is the failure of a probe that found no NetherNet HTTP signaling endpoint
+// for a server, which is down or reachable over RakNet only. A probe ended by the caller's context
+// fails with the context's error instead.
+var ErrNoNetherNetEndpoint = errors.New("minecraft: no NetherNet HTTP signaling endpoint answered")
 
 // pingNetherNet returns the status the probed NetherNet endpoint answered with, as RakNet pong data.
 func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]byte, error) {
-	choice, body, probeClient, err := n.resolveProbe(ctx, address)
+	choice, body, probeClient, err := n.resolveProbe(ctx, address, false)
 	if err != nil {
 		return nil, err
 	}
 	if probeClient == nil {
-		return nil, errNoNetherNetEndpoint
+		return nil, ErrNoNetherNetEndpoint
 	}
-	status, err := parseProbeStatus(body)
+	status, err := endpointStatus(choice.entry.endpoint, body)
 	if err != nil {
-		return nil, fmt.Errorf("%s: read status: %w", choice.entry.endpoint, err)
+		return nil, err
 	}
 	return status.RakNet(), nil
+}
+
+// Status returns the status of the NetherNet HTTP signaling endpoint for address, found as Select
+// finds it, except that it probes past a remembered RakNet answer or endpoint that set no status,
+// leaving it in place, remembers only an endpoint that answered with a status, and forgets a
+// remembered endpoint that fails, so a server that was down is probed afresh on the next call.
+func (n AddressNetwork) Status(ctx context.Context, address string) (endpoint.Status, error) {
+	choice, body, probeClient, err := n.resolveProbe(ctx, address, true)
+	if err != nil {
+		return endpoint.Status{}, err
+	}
+	if probeClient == nil {
+		return endpoint.Status{}, ErrNoNetherNetEndpoint
+	}
+	return endpointStatus(choice.entry.endpoint, body)
+}
+
+// endpointStatus reads the status the endpoint at base answered its probe with.
+func endpointStatus(base string, body []byte) (endpoint.Status, error) {
+	status, err := parseProbeStatus(body)
+	if err != nil {
+		return status, fmt.Errorf("%s: read status: %w", base, err)
+	}
+	return status, nil
 }
 
 // parseProbeStatus reads the server status a NetherNet endpoint answers the probe with. An empty body
@@ -616,10 +669,10 @@ func splitServerAddress(address string) (string, uint16) {
 
 // NetherNetHTTP is a Network that dials NetherNet through one server's HTTP signaling endpoint and
 // never falls back to RakNet. When URL is empty, the endpoint is the one ProbeNetherNet finds for
-// the dial address.
+// the dial address, and a server without one fails with ErrNoNetherNetEndpoint.
 type NetherNetHTTP struct {
-	// URL is the endpoint's base URL, such as https://play.example.com:19132. When set, the dial
-	// address is ignored and nothing is probed.
+	// URL is the endpoint's base URL, such as https://play.example.com:19132. When set, nothing is
+	// probed, and the dial address only gives the login its port when URL has none.
 	URL string
 	// NetherNet configures the dial; its Signaling and DialSignaling are replaced by the endpoint's.
 	NetherNet NetherNet
@@ -667,7 +720,7 @@ func (n NetherNetHTTP) resolve(ctx context.Context, address string) (NetherNetHT
 		if ctx.Err() != nil {
 			return n, ctx.Err()
 		}
-		return n, fmt.Errorf("minecraft: no NetherNet HTTP signaling at %s: %w", address, err)
+		return n, fmt.Errorf("%w at %s: %w", ErrNoNetherNetEndpoint, address, err)
 	}
 	n.URL = found
 	return n, nil

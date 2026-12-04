@@ -1,5 +1,9 @@
 package protocol
 
+import (
+	"image/color"
+)
+
 const (
 	AttributeLayerPayloadTypeUpdateLayers = iota
 	AttributeLayerPayloadTypeUpdateSettings
@@ -22,7 +26,21 @@ const (
 	AttributeBoolOperationNor
 	AttributeBoolOperationXor
 	AttributeBoolOperationXnor
+
+	// attributeBoolOperationEnd follows the last operation. Add new ones above it.
+	attributeBoolOperationEnd
 )
+
+var attributeBoolOperations = NewStringEnum[int32]("bool attribute operation", 0, attributeBoolOperationEnd, []string{
+	AttributeBoolOperationOverride:   "override",
+	AttributeBoolOperationAlphaBlend: "alpha_blend",
+	AttributeBoolOperationAnd:        "and",
+	AttributeBoolOperationNand:       "nand",
+	AttributeBoolOperationOr:         "or",
+	AttributeBoolOperationNor:        "nor",
+	AttributeBoolOperationXor:        "xor",
+	AttributeBoolOperationXnor:       "xnor",
+})
 
 const (
 	AttributeFloatOperationOverride = iota
@@ -32,7 +50,20 @@ const (
 	AttributeFloatOperationMultiply
 	AttributeFloatOperationMinimum
 	AttributeFloatOperationMaximum
+
+	// attributeFloatOperationEnd follows the last operation. Add new ones above it.
+	attributeFloatOperationEnd
 )
+
+var attributeFloatOperations = NewStringEnum[int32]("float attribute operation", 0, attributeFloatOperationEnd, []string{
+	AttributeFloatOperationOverride:   "override",
+	AttributeFloatOperationAlphaBlend: "alpha_blend",
+	AttributeFloatOperationAdd:        "add",
+	AttributeFloatOperationSubtract:   "subtract",
+	AttributeFloatOperationMultiply:   "multiply",
+	AttributeFloatOperationMinimum:    "minimum",
+	AttributeFloatOperationMaximum:    "maximum",
+})
 
 const (
 	AttributeColourOperationOverride = iota
@@ -40,7 +71,18 @@ const (
 	AttributeColourOperationAdd
 	AttributeColourOperationSubtract
 	AttributeColourOperationMultiply
+
+	// attributeColourOperationEnd follows the last operation. Add new ones above it.
+	attributeColourOperationEnd
 )
+
+var attributeColourOperations = NewStringEnum[int32]("colour attribute operation", 0, attributeColourOperationEnd, []string{
+	AttributeColourOperationOverride:   "override",
+	AttributeColourOperationAlphaBlend: "alpha_blend",
+	AttributeColourOperationAdd:        "add",
+	AttributeColourOperationSubtract:   "subtract",
+	AttributeColourOperationMultiply:   "multiply",
+})
 
 // AttributeData represents a polymorphic attribute value.
 type AttributeData struct {
@@ -48,20 +90,20 @@ type AttributeData struct {
 	Type uint32
 	// BoolValue is the boolean value if Type is AttributeDataTypeBool.
 	BoolValue bool
-	// BoolOperation is the optional operation for boolean attributes.
-	BoolOperation Optional[int32]
+	// BoolOperation is the operation for boolean attributes. It is one of the AttributeBoolOperation constants.
+	BoolOperation int32
 	// FloatValue is the float value if Type is AttributeDataTypeFloat.
 	FloatValue float32
-	// FloatOperation is the optional operation for float attributes.
-	FloatOperation Optional[int32]
+	// FloatOperation is the operation for float attributes. It is one of the AttributeFloatOperation constants.
+	FloatOperation int32
 	// FloatConstraintMin is the optional minimum constraint for float attributes.
 	FloatConstraintMin Optional[float32]
 	// FloatConstraintMax is the optional maximum constraint for float attributes.
 	FloatConstraintMax Optional[float32]
 	// ColourValue is the colour value if Type is AttributeDataTypeColour.
-	ColourValue int32
-	// ColourOperation is the optional operation for colour attributes.
-	ColourOperation Optional[int32]
+	ColourValue color.RGBA
+	// ColourOperation is the operation for colour attributes. It is one of the AttributeColourOperation constants.
+	ColourOperation int32
 }
 
 // Marshal encodes/decodes an AttributeData.
@@ -70,15 +112,15 @@ func (x *AttributeData) Marshal(r IO) {
 	switch x.Type {
 	case AttributeDataTypeBool:
 		r.Bool(&x.BoolValue)
-		OptionalFunc(r, &x.BoolOperation, r.Int32)
+		attributeBoolOperations.Marshal(r, &x.BoolOperation)
 	case AttributeDataTypeFloat:
 		r.Float32(&x.FloatValue)
-		OptionalFunc(r, &x.FloatOperation, r.Int32)
+		attributeFloatOperations.Marshal(r, &x.FloatOperation)
 		OptionalFunc(r, &x.FloatConstraintMin, r.Float32)
 		OptionalFunc(r, &x.FloatConstraintMax, r.Float32)
 	case AttributeDataTypeColour:
-		r.Int32(&x.ColourValue)
-		OptionalFunc(r, &x.ColourOperation, r.Int32)
+		r.Int32RGBA(&x.ColourValue)
+		attributeColourOperations.Marshal(r, &x.ColourOperation)
 	default:
 		r.UnknownEnumOption(x.Type, "attribute data type")
 	}

@@ -416,7 +416,8 @@ func (r *Client) send(ctx context.Context, method, path string, requestBody []by
 	return r.sendWithOptions(ctx, method, path, requestBody, clientVersion, authclient.RetryOptions{})
 }
 
-// sendWithOptions performs one version-pinned Realms request using the supplied HTTP retry policy.
+// sendWithOptions performs one version-pinned Realms request using the supplied HTTP retry policy. A non-zero
+// status with an error means the whole response arrived and the status itself is the error.
 func (r *Client) sendWithOptions(ctx context.Context, method, path string, requestBody []byte, clientVersion string, retryOptions authclient.RetryOptions) (body []byte, status int, err error) {
 	if path == "" {
 		return nil, 0, fmt.Errorf("path is empty")
@@ -434,6 +435,7 @@ func (r *Client) sendWithOptions(ctx context.Context, method, path string, reque
 			return nil, err
 		}
 		req.Header.Set("User-Agent", "libhttpclient/1.0.0.0")
+		req.Header.Set("Charset", "utf-8")
 		req.Header.Set("Client-Version", clientVersion)
 		req.Header.Set("X-ClientPlatform", "Android")
 		req.Header.Set("X-NetworkProtocolVersion", strconv.Itoa(protocol.CurrentProtocol))
@@ -456,7 +458,7 @@ func (r *Client) sendWithOptions(ctx context.Context, method, path string, reque
 
 	body, err = io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, resp.StatusCode, err
+		return nil, 0, err
 	}
 
 	if resp.StatusCode == statusRetryWith || resp.StatusCode >= 400 {
@@ -521,10 +523,13 @@ func httpResponseError(statusCode int, body []byte) error {
 	return fmt.Errorf("HTTP Error: %d", statusCode)
 }
 
-// Realm gets a realm by its invite code.
+// Realm gets a realm by its invite code, or ErrRealmNotFound for a code that names none.
 func (c *Client) Realm(ctx context.Context, code string) (Realm, error) {
-	body, _, err := c.requestGet(ctx, fmt.Sprintf("/worlds/v1/link/%s", code))
+	body, status, err := c.requestGet(ctx, fmt.Sprintf("/worlds/v1/link/%s", code))
 	if err != nil {
+		if status == http.StatusNotFound {
+			return Realm{}, ErrRealmNotFound
+		}
 		return Realm{}, err
 	}
 

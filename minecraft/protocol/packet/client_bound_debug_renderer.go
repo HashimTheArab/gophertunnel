@@ -5,13 +5,20 @@ import (
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
-	"strings"
 )
 
 const (
 	ClientBoundDebugRendererClear = iota
 	ClientBoundDebugRendererAddCube
+
+	// clientBoundDebugRendererEnd follows the last renderer type. Add new ones above it.
+	clientBoundDebugRendererEnd
 )
+
+var clientBoundDebugRendererTypes = protocol.NewStringEnum[uint32]("debug renderer type", 0, clientBoundDebugRendererEnd, []string{
+	ClientBoundDebugRendererClear:   "cleardebugmarkers",
+	ClientBoundDebugRendererAddCube: "adddebugmarkercube",
+})
 
 // ClientBoundDebugRenderer is sent by the server to spawn an outlined cube on client-side.
 type ClientBoundDebugRenderer struct {
@@ -50,31 +57,6 @@ func (*ClientBoundDebugRenderer) ID() uint32 {
 }
 
 func (pk *ClientBoundDebugRenderer) Marshal(io protocol.IO) {
-	typStr := clientBoundDebugRenderToString(pk.Type)
-	io.String(&typStr)
-	clientBoundDebugRenderFromString(io, &pk.Type, typStr)
+	clientBoundDebugRendererTypes.Marshal(io, &pk.Type)
 	protocol.OptionalMarshaler(io, &pk.Data)
-}
-
-func clientBoundDebugRenderToString(x uint32) string {
-	switch x {
-	case ClientBoundDebugRendererClear:
-		return "cleardebugmarkers"
-	case ClientBoundDebugRendererAddCube:
-		return "adddebugmarkercube"
-	default:
-		return "unknown"
-	}
-}
-
-func clientBoundDebugRenderFromString(io protocol.IO, x *uint32, s string) {
-	s = strings.ToLower(strings.TrimSpace(s))
-	switch s {
-	case "cleardebugmarkers":
-		*x = ClientBoundDebugRendererClear
-	case "adddebugmarkercube":
-		*x = ClientBoundDebugRendererAddCube
-	default:
-		io.InvalidValue(s, "type", "unknown type")
-	}
 }
