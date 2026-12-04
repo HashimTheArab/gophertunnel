@@ -356,8 +356,8 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 				err = &TransportError{Network: selected, Err: err}
 			}
 		}()
-		if l, ok := network.(interface{ loginAddress() string }); ok {
-			loginAddress = l.loginAddress()
+		if l, ok := network.(interface{ loginAddress(string) string }); ok {
+			loginAddress = l.loginAddress(address)
 		}
 	}
 
@@ -434,7 +434,7 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 		request = login.EncodeToken(conn.clientData, key, token)
 	}
 
-	readyForLogin, connected := make(chan struct{}), make(chan struct{})
+	readyForLogin, connected := make(chan struct{}, 1), make(chan struct{}, 1)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	go listenConn(conn, readyForLogin, connected, cancel)
@@ -580,7 +580,6 @@ func loginDeviceOS(os protocol.DeviceOS) protocol.DeviceOS {
 // defaultClientData edits the ClientData passed to have defaults set to all fields that were left unchanged.
 func defaultClientData(address, username string, d *login.ClientData) {
 	if d.ServerAddress == "" {
-		// 1.26.60 clients send a URL-addressed server, such as NetherNet, as the URL itself.
 		d.ServerAddress = address
 	}
 	if d.ThirdPartyName == "" {

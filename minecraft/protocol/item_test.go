@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"math"
 	"reflect"
 	"testing"
 )
@@ -62,6 +63,64 @@ func TestItemEntrySlotCapabilities(t *testing.T) {
 			armor, hasArmor := caps.ArmorSlot.Value()
 			if hasArmor != (test.armor != nil) || test.armor != nil && armor != *test.armor {
 				t.Fatalf("ArmorSlot = %v, %t; want %v", armor, hasArmor, test.armor)
+			}
+		})
+	}
+}
+
+func TestItemEntryFoodUseDuration(t *testing.T) {
+	modifiers := func(duration any) map[string]any {
+		return map[string]any{
+			"item_properties":         map[string]any{"use_duration": int32(32)},
+			"minecraft:use_modifiers": map[string]any{"use_duration": duration},
+			"minecraft:use_duration":  int32(64),
+		}
+	}
+	for _, test := range []struct {
+		name       string
+		version    int32
+		components map[string]any
+		notFood    bool
+		want       int32
+	}{
+		{name: "absent"},
+		{name: "legacy", components: map[string]any{"minecraft:use_duration": int32(16)}, want: 16},
+		{name: "legacy ignores data-driven fields", components: modifiers(float32(1)), want: 64},
+		{name: "no version", version: ItemEntryVersionNone, components: modifiers(float32(1)), want: 64},
+		{name: "legacy negative", components: map[string]any{"minecraft:use_duration": int32(-1)}},
+		{name: "legacy wrong type", components: map[string]any{"minecraft:use_duration": float32(32)}},
+		{
+			name: "item properties", version: ItemEntryVersionDataDriven, want: 32,
+			components: map[string]any{
+				"item_properties":        map[string]any{"use_duration": int32(32)},
+				"minecraft:use_duration": int32(64),
+			},
+		},
+		{
+			name: "negative item properties", version: ItemEntryVersionDataDriven,
+			components: map[string]any{"item_properties": map[string]any{"use_duration": int32(-1)}},
+		},
+		{name: "modifiers override", version: ItemEntryVersionDataDriven, components: modifiers(float32(1.6)), want: 32},
+		{name: "float32 rounding", version: ItemEntryVersionDataDriven, components: modifiers(float32(0.7)), want: 14},
+		{name: "truncates", version: ItemEntryVersionDataDriven, components: modifiers(float32(0.04))},
+		{name: "modifiers without duration", version: ItemEntryVersionDataDriven, components: modifiers(nil)},
+		{name: "negative", version: ItemEntryVersionDataDriven, components: modifiers(float32(-1))},
+		{name: "not a number", version: ItemEntryVersionDataDriven, components: modifiers(float32(math.NaN()))},
+		{name: "infinite", version: ItemEntryVersionDataDriven, components: modifiers(float32(math.Inf(1)))},
+		{name: "out of range", version: ItemEntryVersionDataDriven, components: modifiers(float32(1 << 31))},
+		{name: "spear", version: ItemEntryVersionDataDriven, components: modifiers(float32(72000)), notFood: true},
+		{name: "camera", components: map[string]any{"minecraft:use_duration": int32(100000)}, notFood: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := ItemEntry{Version: test.version}
+			if test.components != nil {
+				if !test.notFood {
+					test.components["minecraft:food"] = map[string]any{"nutrition": int32(4)}
+				}
+				entry.Data = map[string]any{"components": test.components}
+			}
+			if got := entry.FoodUseDuration(); got != test.want {
+				t.Fatalf("FoodUseDuration = %d, want %d", got, test.want)
 			}
 		})
 	}
