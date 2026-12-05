@@ -2,9 +2,11 @@ package protocol
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestItemEntrySlotCapabilities(t *testing.T) {
@@ -167,6 +169,23 @@ func TestItemEntryTags(t *testing.T) {
 				t.Fatalf("Tags = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestItemEntryTagsScalesLinearly(t *testing.T) {
+	const n = 200_000
+	values := make([]any, n)
+	for i := range values {
+		values[i] = fmt.Sprintf("custom:tag_%d", i)
+	}
+	entry := ItemEntry{Data: map[string]any{"components": map[string]any{"item_tags": values}}}
+	start := time.Now()
+	tags := entry.Tags()
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Tags took %v for %d distinct tags", elapsed, n)
+	}
+	if len(tags) != n || tags[0] != "custom:tag_0" || tags[n-1] != fmt.Sprintf("custom:tag_%d", n-1) {
+		t.Fatalf("Tags returned %d tags out of order", len(tags))
 	}
 }
 

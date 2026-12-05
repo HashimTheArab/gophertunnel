@@ -239,12 +239,16 @@ func (x ItemEntry) Tags() []string {
 	components, _ := x.Data["components"].(map[string]any)
 	component, _ := components["minecraft:tags"].(map[string]any)
 	var tags []string
+	seen := map[string]struct{}{}
 	for _, list := range [...]any{component["tags"], components["item_tags"]} {
 		values, _ := list.([]any)
 		for _, value := range values {
-			if tag, ok := value.(string); ok && tag != "" && !slices.Contains(tags, tag) {
-				tags = append(tags, tag)
+			tag, ok := value.(string)
+			if _, dup := seen[tag]; !ok || tag == "" || dup {
+				continue
 			}
+			seen[tag] = struct{}{}
+			tags = append(tags, tag)
 		}
 	}
 	return tags
