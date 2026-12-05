@@ -1322,6 +1322,27 @@ func (conn *Conn) Latency() time.Duration {
 	panic(fmt.Sprintf("connection type %T has no Latency() time.Duration method", conn.conn))
 }
 
+// Cork asks the transport to hold the batches written until Uncork, so a burst of them can share network
+// packets. Each batch stays a separate batch. It does nothing on a transport that cannot cork.
+func (conn *Conn) Cork() {
+	if c, ok := conn.conn.(corker); ok {
+		c.Cork()
+	}
+}
+
+// Uncork sends the batches the transport held since Cork.
+func (conn *Conn) Uncork() {
+	if c, ok := conn.conn.(corker); ok {
+		c.Uncork()
+	}
+}
+
+// corker is a transport that can hold writes back so consecutive ones share network packets.
+type corker interface {
+	Cork()
+	Uncork()
+}
+
 // ClientCacheEnabled checks if the connection has the client blob cache enabled. If true, the server may send
 // blobs to the client to reduce network transmission, but if false, the client does not support it, and the
 // server must send chunks as usual.
