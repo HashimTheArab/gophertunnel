@@ -91,6 +91,40 @@ func TestConn_SendDelayHoldsFlushedPacketsUntilDue(t *testing.T) {
 	}
 }
 
+func TestConn_SendDelayStartsAfterThePendingBatch(t *testing.T) {
+	for name, submit := range map[string]func(*Conn, packet.Packet) error{
+		"Flush": func(conn *Conn, pk packet.Packet) error {
+			if err := conn.WritePacket(pk); err != nil {
+				return err
+			}
+			return conn.Flush()
+		},
+		"WritePacketImmediate": func(conn *Conn, pk packet.Packet) error {
+			return conn.WritePacketImmediate(pk)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, ids := newSendDelayConn(t)
+			if err := conn.WritePacket(testPacket(700)); err != nil {
+				t.Fatalf("WritePacket: %v", err)
+			}
+			if err := testHold(conn, &conn.holds.delayed).SetDelay(time.Hour); err != nil {
+				t.Fatalf("SetDelay: %v", err)
+			}
+			if err := submit(conn, testPacket(701)); err != nil {
+				t.Fatalf("submit: %v", err)
+			}
+			expectSent(t, ids, 700, time.Second)
+			expectSent(t, ids, 701, time.Second)
+
+			if err := submit(conn, testPacket(702)); err != nil {
+				t.Fatalf("submit: %v", err)
+			}
+			expectNothingSent(t, ids, 100*time.Millisecond)
+		})
+	}
+}
+
 func TestConn_SendDelayLeavesUnflushedPacketsToTheOwner(t *testing.T) {
 	conn, ids := newSendDelayConn(t)
 	setSendDelay(conn, 50*time.Millisecond)
@@ -279,6 +313,18 @@ func TestPacketHold_DelayChangeReturnsReleaseFailure(t *testing.T) {
 	}
 }
 
+func TestPacketHold_StartingADelayKeepsTheSendFailure(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	conn.delay.w = failingWriter{}
+	if err := testHold(conn, &conn.holds.delayed).SetDelay(time.Hour); err != nil {
+		t.Fatalf("SetDelay: %v", err)
+	}
+	err := conn.WritePacketImmediate(testPacket(700))
+	if opErr, ok := err.(*net.OpError); !ok || !errors.Is(opErr.Err, net.ErrClosed) {
+		t.Fatalf("WritePacketImmediate = %#v, want a *net.OpError wrapping net.ErrClosed", err)
+	}
+}
+
 // shortWriter simulates a transport that accepts only part of a batch without reporting an error.
 type shortWriter struct{}
 
@@ -345,6 +391,35 @@ func TestConn_CloseSendsPacketsHeldBySendDelay(t *testing.T) {
 	expectSent(t, ids, 701, time.Second)
 	if err := <-closed; err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+// A delay change during a Close stuck flushing to a peer that stopped reading returns at once.
+func TestPacketHold_SetDelayDuringAStuckCloseReturns(t *testing.T) {
+	client, peer := net.Pipe()
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = peer.Close()
+	})
+	conn := newConn(client, nil, slog.New(internal.DiscardHandler{}), DefaultProtocol, -1, false)
+	t.Cleanup(func() { _ = conn.Abort() })
+	if err := conn.WritePacket(testPacket(700)); err != nil {
+		t.Fatalf("WritePacket: %v", err)
+	}
+	go func() { _ = conn.Close() }()
+	if _, err := peer.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("Close never flushed: %v", err)
+	}
+
+	set := make(chan error, 1)
+	go func() { set <- testHold(conn, &conn.holds.delayed).SetDelay(time.Second) }()
+	select {
+	case err := <-set:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("SetDelay = %v, want net.ErrClosed", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SetDelay waited for Close's flush")
 	}
 }
 

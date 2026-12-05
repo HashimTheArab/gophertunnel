@@ -670,6 +670,7 @@ func TestPacketHold_SwitchingToADelayDelaysWhatItReleases(t *testing.T) {
 	if err := hold.SetDelay(d); err != nil {
 		t.Fatalf("SetDelay: %v", err)
 	}
+	mustFlush(t, conn)
 	if err := hold.Set(PacketHoldRule{}); err != nil {
 		t.Fatalf("Set(zero): %v", err)
 	}
