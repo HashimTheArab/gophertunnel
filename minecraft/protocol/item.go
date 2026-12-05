@@ -233,6 +233,23 @@ func (x ItemEntry) FoodUseDuration() int32 {
 	return max(ticks, 0)
 }
 
+// Tags returns the item tags the item entry's component data declares, such as minecraft:is_sword, in the order
+// they first appear. It reads the minecraft:tags component and the item_tags list, which may repeat it.
+func (x ItemEntry) Tags() []string {
+	components, _ := x.Data["components"].(map[string]any)
+	component, _ := components["minecraft:tags"].(map[string]any)
+	var tags []string
+	for _, list := range [...]any{component["tags"], components["item_tags"]} {
+		values, _ := list.([]any)
+		for _, value := range values {
+			if tag, ok := value.(string); ok && tag != "" && !slices.Contains(tags, tag) {
+				tags = append(tags, tag)
+			}
+		}
+	}
+	return tags
+}
+
 func itemComponentBool(value any) (bool, bool) {
 	switch value := value.(type) {
 	case bool:

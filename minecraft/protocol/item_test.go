@@ -126,6 +126,50 @@ func TestItemEntryFoodUseDuration(t *testing.T) {
 	}
 }
 
+func TestItemEntryTags(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		components map[string]any
+		want       []string
+	}{
+		{name: "absent"},
+		{name: "no tags", components: map[string]any{"item_properties": map[string]any{}}},
+		{
+			name:       "tags component",
+			components: map[string]any{"minecraft:tags": map[string]any{"tags": []any{"minecraft:is_tool", "minecraft:is_sword"}}},
+			want:       []string{"minecraft:is_tool", "minecraft:is_sword"},
+		},
+		{name: "item tags", components: map[string]any{"item_tags": []any{"minecraft:is_food"}}, want: []string{"minecraft:is_food"}},
+		{
+			name: "both lists merge without repeats",
+			components: map[string]any{
+				"minecraft:tags": map[string]any{"tags": []any{"minecraft:is_food"}},
+				"item_tags":      []any{"minecraft:is_food", "minecraft:is_meat"},
+			},
+			want: []string{"minecraft:is_food", "minecraft:is_meat"},
+		},
+		{
+			name: "wrong types",
+			components: map[string]any{
+				"minecraft:tags": map[string]any{"tags": []any{int32(1), "", "minecraft:is_axe"}},
+				"item_tags":      "minecraft:is_sword",
+			},
+			want: []string{"minecraft:is_axe"},
+		},
+		{name: "tags component not a compound", components: map[string]any{"minecraft:tags": []any{"minecraft:is_sword"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := ItemEntry{}
+			if test.components != nil {
+				entry.Data = map[string]any{"components": test.components}
+			}
+			if got := entry.Tags(); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("Tags = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func wearableComponents(slot any) map[string]any {
 	return map[string]any{"minecraft:wearable": map[string]any{"slot": slot}}
 }
