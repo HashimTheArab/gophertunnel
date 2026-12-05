@@ -2,9 +2,11 @@ package protocol
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestItemEntrySlotCapabilities(t *testing.T) {
@@ -123,6 +125,67 @@ func TestItemEntryFoodUseDuration(t *testing.T) {
 				t.Fatalf("FoodUseDuration = %d, want %d", got, test.want)
 			}
 		})
+	}
+}
+
+func TestItemEntryTags(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		components map[string]any
+		want       []string
+	}{
+		{name: "absent"},
+		{name: "no tags", components: map[string]any{"item_properties": map[string]any{}}},
+		{
+			name:       "tags component",
+			components: map[string]any{"minecraft:tags": map[string]any{"tags": []any{"minecraft:is_tool", "minecraft:is_sword"}}},
+			want:       []string{"minecraft:is_tool", "minecraft:is_sword"},
+		},
+		{name: "item tags", components: map[string]any{"item_tags": []any{"minecraft:is_food"}}, want: []string{"minecraft:is_food"}},
+		{
+			name: "both lists merge without repeats",
+			components: map[string]any{
+				"minecraft:tags": map[string]any{"tags": []any{"minecraft:is_food"}},
+				"item_tags":      []any{"minecraft:is_food", "minecraft:is_meat"},
+			},
+			want: []string{"minecraft:is_food", "minecraft:is_meat"},
+		},
+		{
+			name: "wrong types",
+			components: map[string]any{
+				"minecraft:tags": map[string]any{"tags": []any{int32(1), "", "minecraft:is_axe"}},
+				"item_tags":      "minecraft:is_sword",
+			},
+			want: []string{"minecraft:is_axe"},
+		},
+		{name: "tags component not a compound", components: map[string]any{"minecraft:tags": []any{"minecraft:is_sword"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := ItemEntry{}
+			if test.components != nil {
+				entry.Data = map[string]any{"components": test.components}
+			}
+			if got := entry.Tags(); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("Tags = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestItemEntryTagsScalesLinearly(t *testing.T) {
+	const n = 200_000
+	values := make([]any, n)
+	for i := range values {
+		values[i] = fmt.Sprintf("custom:tag_%d", i)
+	}
+	entry := ItemEntry{Data: map[string]any{"components": map[string]any{"item_tags": values}}}
+	start := time.Now()
+	tags := entry.Tags()
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Tags took %v for %d distinct tags", elapsed, n)
+	}
+	if len(tags) != n || tags[0] != "custom:tag_0" || tags[n-1] != fmt.Sprintf("custom:tag_%d", n-1) {
+		t.Fatalf("Tags returned %d tags out of order", len(tags))
 	}
 }
 
