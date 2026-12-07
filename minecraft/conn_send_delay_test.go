@@ -302,8 +302,11 @@ func TestPacketHold_DelayChangeReturnsReleaseFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, delay := range []time.Duration{0, time.Hour, -time.Second} {
-		if err := setSendDelay(conn, delay); !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("setSendDelay(%v) = %v, want net.ErrClosed", delay, err)
+		if err := testHold(conn, &conn.holds.delayed).SetDelay(delay); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("SetDelay(%v) = %v, want net.ErrClosed", delay, err)
+		}
+		if err := conn.Flush(); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("Flush after SetDelay(%v) = %v, want net.ErrClosed", delay, err)
 		}
 		if got := time.Duration(conn.delay.delay.Load()); got != max(delay, 0) {
 			t.Fatalf("SendDelay = %v, want %v", got, max(delay, 0))
