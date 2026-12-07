@@ -17,8 +17,9 @@ const (
 	maxMatcherFile = 256 << 10
 	// maxMatcherName and maxMatcherExtra bound a file's name and extra header fields.
 	maxMatcherName, maxMatcherExtra = 1 << 10, 4 << 10
-	// maxMatcherInflated bounds the bytes a ChunkMatcher inflates from one pack.
-	maxMatcherInflated = 32 << 20
+	// maxMatcherWork bounds the bytes a ChunkMatcher reads and inflates from one pack's files, each counting as
+	// at least matcherFileWork.
+	maxMatcherWork, matcherFileWork = 32 << 20, 1 << 10
 	// maxMatcherRoots bounds the matches kept until the manifest is known.
 	maxMatcherRoots = 16
 
@@ -43,13 +44,13 @@ type ChunkMatcher struct {
 	dir   string
 	match func(data []byte) bool
 
-	seen     []uint64 // bit set of added chunks
-	count    uint32
-	missing  uint32
-	heads    map[uint32][]byte // starts of the chunks whose previous chunk hasn't been added, by index
-	tails    map[uint32][]byte // unfinished ends of chunks, by the next chunk's index
-	held     int
-	inflated int
+	seen    []uint64 // bit set of added chunks
+	count   uint32
+	missing uint32
+	heads   map[uint32][]byte // starts of the chunks whose previous chunk hasn't been added, by index
+	tails   map[uint32][]byte // unfinished ends of chunks, by the next chunk's index
+	held    int
+	work    int
 
 	manifestDir       string
 	manifestDepth     int
@@ -150,7 +151,7 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 			m.manifestAmbiguous = true
 		}
 	}
-	if !strings.EqualFold(path.Ext(name), ".json") || len(m.roots) == maxMatcherRoots || m.inflated >= maxMatcherInflated {
+	if !strings.EqualFold(path.Ext(name), ".json") || len(m.roots) == maxMatcherRoots || m.work >= maxMatcherWork {
 		return nil
 	}
 	for i, segment := range segments[:len(segments)-1] {
@@ -171,13 +172,15 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 func (m *ChunkMatcher) readContent(data []byte, start int) ([]byte, error) {
 	le := binary.LittleEndian
 	content := data[start:]
+	m.work += matcherFileWork
 	switch method, size := le.Uint16(data[8:]), int(le.Uint32(data[18:])); {
 	case method == 8:
 		// Deflated data marks its own end, so it needs no size.
-		inflated, err := io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(content)), maxMatcherFile+1))
-		m.inflated += len(inflated)
+		compressed := bytes.NewReader(content[:min(len(content), maxMatcherFile)])
+		inflated, err := io.ReadAll(io.LimitReader(flate.NewReader(compressed), maxMatcherFile+1))
+		m.work += len(inflated) + int(compressed.Size()) - compressed.Len()
 		switch {
-		case errors.Is(err, io.ErrUnexpectedEOF):
+		case errors.Is(err, io.ErrUnexpectedEOF) && len(content) < maxMatcherFile:
 			return nil, errUnfinished
 		case err != nil || len(inflated) > maxMatcherFile:
 			return nil, nil
@@ -193,6 +196,7 @@ func (m *ChunkMatcher) readContent(data []byte, start int) ([]byte, error) {
 	}
 	// The size follows the data, in a descriptor with or without a signature, before the next header.
 	for at := 12; at+len(localHeader) <= len(content) && at <= maxMatcherFile; at++ {
+		m.work++
 		if next := content[at : at+len(localHeader)]; !bytes.Equal(next, localHeader) && !bytes.Equal(next, centralHeader) {
 			continue
 		}

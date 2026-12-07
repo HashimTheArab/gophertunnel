@@ -194,8 +194,17 @@ func TestChunkMatcher_HoldsLittle(t *testing.T) {
 
 	bomb := zipArchive(zipFile{"entity/a.json", strings.Repeat("a", maxMatcherFile+1), false, inDescriptor})
 	m = addChunks(t, bytes.Repeat(bomb, 1000), 1<<20, rand.Perm, func([]byte) bool { t.Error("read an oversized file"); return false })
-	if m.inflated > maxMatcherInflated+maxMatcherFile+1 {
-		t.Fatalf("inflated %d bytes", m.inflated)
+	if m.work > maxMatcherWork+2*maxMatcherFile+matcherFileWork+1 {
+		t.Fatalf("read %d bytes", m.work)
+	}
+
+	// Each of these makes the matcher look for its end in everything after it.
+	endless := zipArchive(zipFile{"entity/a.json", "", true, inBare})[:localHeaderSize+len("entity/a.json")]
+	read := 0
+	hostile := slices.Concat(bytes.Repeat(endless, 1000), make([]byte, maxMatcherFile), zipArchive(zipFile{"entity/a.json", "{}", false, inHeader}))
+	addChunks(t, hostile, 1<<20, inOrder, func([]byte) bool { read++; return false })
+	if read != 0 {
+		t.Fatal("kept reading files past the work limit")
 	}
 }
 
