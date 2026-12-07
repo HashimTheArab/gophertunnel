@@ -2076,3 +2076,25 @@ func TestDisconnectReasonsHaveText(t *testing.T) {
 		t.Fatal("found no disconnect reasons")
 	}
 }
+
+func TestHiveRegexMatchesHiveServerAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		address string
+		want    bool
+	}{
+		{"geo.hivebedrock.network:19132", true},
+		{"nethernet.playhive.com:19132", true},
+		{"https://nethernet.playhive.com:19132:19132", true},
+		{"http://playhive.com:19132", true},
+		{"NetherNet.PlayHive.com:19132", true},
+		{"geo.hivebedrock.network.:19132", true},
+		{"notplayhive.com:19132", false},
+		{"playhive.com.example.org:19132", false},
+		{"https://example.org/playhive.com:19132", false},
+		{"donutsmp.net:19132", false},
+	} {
+		if got := hiveRegex.MatchString(tc.address); got != tc.want {
+			t.Errorf("hiveRegex.MatchString(%q) = %v, want %v", tc.address, got, tc.want)
+		}
+	}
+}

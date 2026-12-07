@@ -302,9 +302,22 @@ func (p probeChoice) replace(next *probeEntry) probeChoice {
 }
 
 // loginAddress returns the server address a vanilla client puts in its login after joining this
-// endpoint: the URL, with its port.
-func (n NetherNetHTTP) loginAddress() string {
-	return explicitPort(n.URL)
+// endpoint for address: the URL followed by its port, or for a URL without one the URL with the
+// port address names, 19132 when it names none. A probed URL with a port always has the dialed one.
+func (n NetherNetHTTP) loginAddress(address string) string {
+	u, err := url.Parse(n.URL)
+	if err != nil {
+		return n.URL
+	}
+	if p := u.Port(); p != "" {
+		return n.URL + ":" + p
+	}
+	_, port := splitServerAddress(address)
+	if port == 0 {
+		port = defaultServerPort
+	}
+	u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(int(port)))
+	return u.String()
 }
 
 // probedRakNet is the RakNet a probe chose; a failed dial forgets that choice.
@@ -658,8 +671,8 @@ func splitServerAddress(address string) (string, uint16) {
 // never falls back to RakNet. When URL is empty, the endpoint is the one ProbeNetherNet finds for
 // the dial address, and a server without one fails with ErrNoNetherNetEndpoint.
 type NetherNetHTTP struct {
-	// URL is the endpoint's base URL, such as https://play.example.com:19132. When set, the dial
-	// address is ignored and nothing is probed.
+	// URL is the endpoint's base URL, such as https://play.example.com:19132. When set, nothing is
+	// probed, and the dial address only gives the login its port when URL has none.
 	URL string
 	// NetherNet configures the dial; its Signaling and DialSignaling are replaced by the endpoint's.
 	NetherNet NetherNet

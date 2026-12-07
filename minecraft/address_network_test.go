@@ -1015,6 +1015,24 @@ func TestAddressNetworkJoinsRakNetWhenCachedEndpointStopsAnswering(t *testing.T)
 	}
 }
 
+// A login names the server by the probed URL followed by the dialed port, as vanilla does, so a
+// URL with its own port repeats it.
+func TestNetherNetHTTPLoginAddressAppendsTheDialedPort(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ url, address, want string }{
+		{"http://play.example.com:19132", "play.example.com:19132", "http://play.example.com:19132:19132"},
+		{"https://play.example.com", "play.example.com:19132", "https://play.example.com:19132"},
+		{"https://play.example.com", "play.example.com", "https://play.example.com:19132"},
+		{"https://[::1]:19133", "[::1]:19133", "https://[::1]:19133:19133"},
+		{"http://127.0.0.1:19133", "unused:1", "http://127.0.0.1:19133:19133"},
+		{"http://fixture.test?realm=example", "unused:1", "http://fixture.test:1?realm=example"},
+	} {
+		if got := (NetherNetHTTP{URL: c.url}).loginAddress(c.address); got != c.want {
+			t.Errorf("loginAddress(%q) with URL %q = %q, want %q", c.address, c.url, got, c.want)
+		}
+	}
+}
+
 // A Dialer joining by address names the endpoint the probe chose in its login, as vanilla does.
 func TestDialerSendsChosenEndpointAsServerAddress(t *testing.T) {
 	t.Parallel()
@@ -1055,7 +1073,8 @@ func TestDialerSendsChosenEndpointAsServerAddress(t *testing.T) {
 			t.Fatal("listener stopped before a client joined")
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		if got, want := conn.ClientData().ServerAddress, server.URL; got != want {
+		_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+		if got, want := conn.ClientData().ServerAddress, server.URL+":"+port; got != want {
 			t.Fatalf("login ServerAddress = %q, want %q", got, want)
 		}
 	case <-ctx.Done():
@@ -1130,7 +1149,7 @@ func TestNetherNetHTTPProbesTheAddressWithoutURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Select: %v", err)
 	}
-	if n, ok := selected.(NetherNetHTTP); !ok || n.URL != server.URL || n.loginAddress() != server.URL {
+	if n, ok := selected.(NetherNetHTTP); !ok || n.URL != server.URL {
 		t.Fatalf("Select = %#v, want the probed %q", selected, server.URL)
 	}
 	conn, err := network.DialContext(ctx, server.Listener.Addr().String())
