@@ -2087,8 +2087,10 @@ func TestHiveRegexMatchesHiveServerAddresses(t *testing.T) {
 		{"https://nethernet.playhive.com:19132:19132", true},
 		{"http://playhive.com:19132", true},
 		{"NetherNet.PlayHive.com:19132", true},
+		{"geo.hivebedrock.network.:19132", true},
 		{"notplayhive.com:19132", false},
 		{"playhive.com.example.org:19132", false},
+		{"https://example.org/playhive.com:19132", false},
 		{"donutsmp.net:19132", false},
 	} {
 		if got := hiveRegex.MatchString(tc.address); got != tc.want {
