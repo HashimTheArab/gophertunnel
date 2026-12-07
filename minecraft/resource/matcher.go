@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -17,8 +18,10 @@ const (
 	maxMatcherFile = 256 << 10
 	// maxMatcherName and maxMatcherExtra bound a file's name and extra header fields.
 	maxMatcherName, maxMatcherExtra = 1 << 10, 4 << 10
-	// maxMatcherWork bounds the bytes a ChunkMatcher reads and inflates from one pack's files, each counting as
-	// at least matcherFileWork.
+	// matcherChunkCost is the most memory a chunk takes besides the bytes held for it.
+	matcherChunkCost = 96
+	// maxMatcherWork bounds the bytes a ChunkMatcher reads and inflates from the files at one depth, each
+	// counting as at least matcherFileWork.
 	maxMatcherWork, matcherFileWork = 32 << 20, 1 << 10
 	// maxMatcherRoots bounds the matches kept until the manifest is known.
 	maxMatcherRoots = 16
@@ -44,13 +47,12 @@ type ChunkMatcher struct {
 	dir   string
 	match func(data []byte) bool
 
-	seen    []uint64 // bit set of added chunks
-	count   uint32
+	chunks  []matcherChunk
 	missing uint32
-	heads   map[uint32][]byte // starts of the chunks whose previous chunk hasn't been added, by index
-	tails   map[uint32][]byte // unfinished ends of chunks, by the next chunk's index
 	held    int
-	work    int
+	// work is kept per depth of dir, so files in folders like models/entity can't use up what the pack's own
+	// dir needs. The last one covers everything deeper.
+	work [4]int
 
 	manifestDir       string
 	manifestDepth     int
@@ -58,58 +60,69 @@ type ChunkMatcher struct {
 	roots             map[string]struct{} // lower-case parents of the directories with a match
 }
 
+type matcherChunk struct {
+	added bool
+	head  []byte // the chunk's start, until the chunk before it is added
+	tail  []byte // the unfinished end of the chunk before it, until this one is added
+}
+
 // NewChunkMatcher returns a ChunkMatcher for a pack of count chunks. It looks at the JSON files below dir, a
 // single directory name relative to the pack's manifest. Names match case-insensitively. match must not
-// retain its argument.
+// retain its argument. It allocates memory for every chunk, so callers must bound the count a server claims.
 func NewChunkMatcher(dir string, count uint32, match func(data []byte) bool) *ChunkMatcher {
 	return &ChunkMatcher{
-		dir: dir, match: match, count: count, missing: count, seen: make([]uint64, (uint64(count)+63)/64),
-		heads: map[uint32][]byte{}, tails: map[uint32][]byte{}, roots: map[string]struct{}{},
+		dir: dir, match: match, chunks: make([]matcherChunk, count), missing: count,
+		held: int(count) * matcherChunkCost, roots: map[string]struct{}{},
 	}
 }
 
-// Matched reports whether a file in the chunks added so far matched. It is final once Missing returns 0.
-func (m *ChunkMatcher) Matched() bool {
-	_, matched := m.roots[strings.ToLower(m.manifestDir)]
-	return matched && m.manifestDepth > 0 && !m.manifestAmbiguous
+// Matched reports whether a file in the chunks added so far matched. ok is false if they hold no pack: no
+// manifest, or several at the same depth. Both are final once Missing returns 0.
+func (m *ChunkMatcher) Matched() (matched, ok bool) {
+	if m.manifestDepth == 0 || m.manifestAmbiguous {
+		return false, false
+	}
+	_, matched = m.roots[strings.ToLower(m.manifestDir)]
+	return matched, true
 }
 
 // Missing returns how many chunks haven't been added.
 func (m *ChunkMatcher) Missing() uint32 { return m.missing }
 
-// Held returns how many bytes of chunks m holds.
+// Held returns how many bytes of memory m holds.
 func (m *ChunkMatcher) Held() int { return m.held }
 
 // Add searches one chunk. It doesn't retain data, and ignores repeated chunks and ones past the count.
 func (m *ChunkMatcher) Add(index uint32, data []byte) {
-	if index >= m.count || m.added(index) {
+	if index >= uint32(len(m.chunks)) || m.chunks[index].added {
 		return
 	}
-	m.seen[index/64] |= 1 << (index % 64)
+	chunk := &m.chunks[index]
+	chunk.added = true
 	m.missing--
 
 	tail := m.search(data, len(data))
-	if head, ok := m.heads[index+1]; ok {
-		m.held -= len(head)
-		delete(m.heads, index+1)
-		m.search(append(bytes.Clone(tail), head...), len(tail))
-	} else if len(tail) <= maxMatcherFile {
-		m.tails[index+1] = bytes.Clone(tail)
-		m.held += len(tail)
+	if index+1 < uint32(len(m.chunks)) {
+		if next := &m.chunks[index+1]; next.added {
+			m.search(append(bytes.Clone(tail), next.head...), len(tail))
+			m.held -= len(next.head)
+			next.head = nil
+		} else if len(tail) <= maxMatcherFile {
+			next.tail = bytes.Clone(tail)
+			m.held += len(tail)
+		}
 	}
 
 	head := data[:min(len(data), matcherHeadSize)]
-	if tail, ok := m.tails[index]; ok {
-		m.held -= len(tail)
-		delete(m.tails, index)
-		m.search(append(tail, head...), len(tail))
-	} else if index > 0 && !m.added(index-1) {
-		m.heads[index] = bytes.Clone(head)
+	if index > 0 && !m.chunks[index-1].added {
+		chunk.head = bytes.Clone(head)
 		m.held += len(head)
+	} else if len(chunk.tail) > 0 {
+		m.held -= len(chunk.tail)
+		m.search(append(chunk.tail, head...), len(chunk.tail))
+		chunk.tail = nil
 	}
 }
-
-func (m *ChunkMatcher) added(index uint32) bool { return m.seen[index/64]&(1<<(index%64)) != 0 }
 
 // search reads the files whose header starts in data[:limit], and returns the part of data that may belong
 // to a file continuing after it.
@@ -147,38 +160,51 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 		switch depth := len(segments); {
 		case m.manifestDepth == 0 || depth < m.manifestDepth:
 			m.manifestDir, m.manifestDepth, m.manifestAmbiguous = path.Dir(name), depth, false
-		case depth == m.manifestDepth:
+		case depth == m.manifestDepth && path.Dir(name) != m.manifestDir:
 			m.manifestAmbiguous = true
 		}
 	}
-	if !strings.EqualFold(path.Ext(name), ".json") || len(m.roots) == maxMatcherRoots || m.work >= maxMatcherWork {
+	if !strings.EqualFold(path.Ext(name), ".json") || len(m.roots) == maxMatcherRoots {
 		return nil
 	}
-	for i, segment := range segments[:len(segments)-1] {
-		if !strings.EqualFold(segment, m.dir) {
-			continue
-		}
-		content, err := m.readContent(data, start)
-		if err == nil && content != nil && m.match(content) {
-			m.roots[strings.ToLower(path.Join(".", strings.Join(segments[:i], "/")))] = struct{}{}
-		}
+	dirs := segments[:len(segments)-1]
+	if m.manifestDepth > 0 {
+		// The pack's root is never deeper than a manifest.
+		dirs = dirs[:min(len(dirs), m.manifestDepth)]
+	}
+	depth := slices.IndexFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, m.dir) })
+	if depth < 0 {
+		return nil
+	}
+	work := &m.work[min(depth, len(m.work)-1)]
+	if *work >= maxMatcherWork {
+		return nil
+	}
+	content, err := readContent(data, start, work)
+	if err != nil || content == nil || !m.match(content) {
 		return err
+	}
+	// The pack's folder may have dir's name too, so each one may be below the root.
+	for i := depth; i < len(dirs) && len(m.roots) < maxMatcherRoots; i++ {
+		if strings.EqualFold(dirs[i], m.dir) {
+			m.roots[strings.ToLower(path.Join(".", strings.Join(dirs[:i], "/")))] = struct{}{}
+		}
 	}
 	return nil
 }
 
 // readContent returns the content, starting at start, of the file whose local header starts data, or nil if
-// it can't be read.
-func (m *ChunkMatcher) readContent(data []byte, start int) ([]byte, error) {
+// it can't be read. It adds what it read to work.
+func readContent(data []byte, start int, work *int) ([]byte, error) {
 	le := binary.LittleEndian
 	content := data[start:]
-	m.work += matcherFileWork
-	switch method, size := le.Uint16(data[8:]), int(le.Uint32(data[18:])); {
+	*work += matcherFileWork
+	switch method, size := le.Uint16(data[8:]), int64(le.Uint32(data[18:])); {
 	case method == 8:
 		// Deflated data marks its own end, so it needs no size.
 		compressed := bytes.NewReader(content[:min(len(content), maxMatcherFile)])
 		inflated, err := io.ReadAll(io.LimitReader(flate.NewReader(compressed), maxMatcherFile+1))
-		m.work += len(inflated) + int(compressed.Size()) - compressed.Len()
+		*work += len(inflated) + int(compressed.Size()) - compressed.Len()
 		switch {
 		case errors.Is(err, io.ErrUnexpectedEOF) && len(content) < maxMatcherFile:
 			return nil, errUnfinished
@@ -189,19 +215,19 @@ func (m *ChunkMatcher) readContent(data []byte, start int) ([]byte, error) {
 	case method != 0 || size > maxMatcherFile:
 		return nil, nil
 	case le.Uint16(data[6:])&descriptorFlag == 0 || size > 0:
-		if len(content) < size {
+		if int64(len(content)) < size {
 			return nil, errUnfinished
 		}
 		return content[:size], nil
 	}
 	// The size follows the data, in a descriptor with or without a signature, before the next header.
 	for at := 12; at+len(localHeader) <= len(content) && at <= maxMatcherFile; at++ {
-		m.work++
+		*work++
 		if next := content[at : at+len(localHeader)]; !bytes.Equal(next, localHeader) && !bytes.Equal(next, centralHeader) {
 			continue
 		}
-		switch size := int(le.Uint32(content[at-8:])); size {
-		case at - 12, at - 16:
+		switch size := int64(le.Uint32(content[at-8:])); size {
+		case int64(at) - 12, int64(at) - 16:
 			return content[:size], nil
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -134,8 +135,8 @@ func TestChunkMatcher_ZipLayouts(t *testing.T) {
 				for _, order := range []func(int) []int{rand.Perm, inOrder} {
 					calls := 0
 					m := addChunks(t, data, size, order, func(data []byte) bool { calls++; return string(data) == "match" })
-					if !m.Matched() || calls != 2 || m.Held() > 2*len(localHeader)*len(data)/size+matcherHeadSize {
-						t.Fatalf("sizes in %s, stored %v, chunks of %d: matched %v, read %d files, held %d", sizes, stored, size, m.Matched(), calls, m.Held())
+					if matched, _ := m.Matched(); !matched || calls != 2 || m.Held() != len(m.chunks)*matcherChunkCost {
+						t.Fatalf("sizes in %s, stored %v, chunks of %d: matched %v, read %d files, held %d", sizes, stored, size, matched, calls, m.Held())
 					}
 				}
 			}
@@ -143,32 +144,36 @@ func TestChunkMatcher_ZipLayouts(t *testing.T) {
 	}
 }
 
-// TestChunkMatcher_PackRoot matches only files below the directory beside the pack's manifest.
+// TestChunkMatcher_PackRoot matches only files below the directory beside the pack's manifest, and has no
+// answer without one.
 func TestChunkMatcher_PackRoot(t *testing.T) {
 	for _, tt := range []struct {
-		name  string
-		files []string
-		want  bool
+		name     string
+		files    []string
+		want, ok bool
 	}{
-		{"root", []string{"entity/a.json", "manifest.json"}, true},
-		{"deeper file", []string{"entity/mobs/a.JSON", "manifest.json"}, true},
-		{"pack folder", []string{"My Pack/Entity/a.json", "my pack/manifest.json"}, true},
-		{"Windows separators", []string{`Pack\entity\a.json`, `Pack\manifest.json`}, true},
-		{"root manifest wins", []string{"entity/a.json", "textures/manifest.json", "manifest.json"}, true},
-		{"subpack", []string{"manifest.json", "subpacks/low/entity/a.json"}, false},
-		{"other folder", []string{"manifest.json", "textures/entity/a.json"}, false},
-		{"not JSON", []string{"manifest.json", "entity/a.png"}, false},
-		{"no manifest", []string{"entity/a.json"}, false},
-		{"two manifests", []string{"a/entity/a.json", "a/manifest.json", "b/manifest.json"}, false},
+		{"root", []string{"entity/a.json", "manifest.json"}, true, true},
+		{"deeper file", []string{"entity/mobs/a.JSON", "manifest.json"}, true, true},
+		{"pack folder", []string{"My Pack/Entity/a.json", "my pack/manifest.json"}, true, true},
+		{"pack folder named like the directory", []string{"Entity/entity/a.json", "Entity/manifest.json"}, true, true},
+		{"Windows separators", []string{`Pack\entity\a.json`, `Pack\manifest.json`}, true, true},
+		{"root manifest wins", []string{"entity/a.json", "textures/manifest.json", "manifest.json"}, true, true},
+		{"subpack", []string{"manifest.json", "subpacks/low/entity/a.json"}, false, true},
+		{"other folder", []string{"manifest.json", "textures/entity/a.json"}, false, true},
+		{"not JSON", []string{"manifest.json", "entity/a.png"}, false, true},
+		{"no manifest", []string{"entity/a.json"}, false, false},
+		{"two manifests", []string{"a/entity/a.json", "a/manifest.json", "b/manifest.json"}, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var files []zipFile
 			for _, name := range tt.files {
 				files = append(files, zipFile{name, "{}", false, inDescriptor})
 			}
-			m := addChunks(t, zipArchive(files...), 1<<20, rand.Perm, func([]byte) bool { return true })
-			if m.Matched() != tt.want {
-				t.Fatalf("matched %v, want %v", m.Matched(), tt.want)
+			for size := 120; size < 400; size++ {
+				m := addChunks(t, zipArchive(files...), size, rand.Perm, func([]byte) bool { return true })
+				if matched, ok := m.Matched(); matched != tt.want || ok != tt.ok {
+					t.Fatalf("chunks of %d: matched %v, %v, want %v, %v", size, matched, ok, tt.want, tt.ok)
+				}
 			}
 		})
 	}
@@ -182,20 +187,20 @@ func TestChunkMatcher_HoldsLittle(t *testing.T) {
 	for i := uint32(1); i < count; i += 2 {
 		m.Add(i, make([]byte, size))
 	}
-	if limit := count / 2 * (matcherHeadSize + len(localHeader)); m.Held() > limit {
+	if limit := count * (matcherHeadSize/2 + len(localHeader) + matcherChunkCost); m.Held() > limit {
 		t.Fatalf("held %d bytes, want at most %d", m.Held(), limit)
 	}
 	for i := uint32(0); i < count+10; i++ {
 		m.Add(i, make([]byte, size))
 	}
-	if m.Missing() != 0 || m.Held() > len(localHeader) {
+	if m.Missing() != 0 || m.Held() != count*matcherChunkCost {
 		t.Fatalf("held %d bytes with %d chunks missing after the last chunk", m.Held(), m.Missing())
 	}
 
 	bomb := zipArchive(zipFile{"entity/a.json", strings.Repeat("a", maxMatcherFile+1), false, inDescriptor})
 	m = addChunks(t, bytes.Repeat(bomb, 1000), 1<<20, rand.Perm, func([]byte) bool { t.Error("read an oversized file"); return false })
-	if m.work > maxMatcherWork+2*maxMatcherFile+matcherFileWork+1 {
-		t.Fatalf("read %d bytes", m.work)
+	if m.work[0] > maxMatcherWork+2*maxMatcherFile+matcherFileWork+1 {
+		t.Fatalf("read %d bytes", m.work[0])
 	}
 
 	// Each of these makes the matcher look for its end in everything after it.
@@ -205,6 +210,53 @@ func TestChunkMatcher_HoldsLittle(t *testing.T) {
 	addChunks(t, hostile, 1<<20, inOrder, func([]byte) bool { read++; return false })
 	if read != 0 {
 		t.Fatal("kept reading files past the work limit")
+	}
+}
+
+// TestChunkMatcher_HeldCountsTinyChunks keeps a server from filling memory with chunks of almost no data.
+func TestChunkMatcher_HeldCountsTinyChunks(t *testing.T) {
+	const count = 1 << 16
+	heap := func() int64 {
+		var stats runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	before := heap()
+	m := NewChunkMatcher("entity", count, nil)
+	for i := uint32(1); i < count; i += 2 {
+		m.Add(i, []byte{0})
+	}
+	// The slack covers what the runtime itself allocates meanwhile.
+	if used := heap() - before; used > int64(m.Held())+256<<10 {
+		t.Fatalf("uses %d bytes, reports %d", used, m.Held())
+	}
+	runtime.KeepAlive(m)
+}
+
+// TestChunkMatcher_OtherFoldersKeepWork finds a file after more models in models/entity than the matcher reads.
+func TestChunkMatcher_OtherFoldersKeepWork(t *testing.T) {
+	for _, root := range []string{"", "My Pack/"} {
+		model := zipArchive(zipFile{root + "models/entity/a.json", strings.Repeat("a", maxMatcherFile), false, inHeader})
+		data := append(bytes.Repeat(model, 2*maxMatcherWork/maxMatcherFile), zipArchive(
+			zipFile{root + "entity/a.json", "match", false, inHeader},
+			zipFile{root + "manifest.json", testManifest, false, inHeader},
+		)...)
+		m := addChunks(t, data, 100<<10, inOrder, func(data []byte) bool { return string(data) == "match" })
+		if matched, _ := m.Matched(); !matched {
+			t.Fatalf("models in %q hid the file", root)
+		}
+	}
+}
+
+// TestChunkMatcher_HugeSizes survives sizes that don't fit an int. Run it with GOARCH=386: 64-bit ints fit them all.
+func TestChunkMatcher_HugeSizes(t *testing.T) {
+	inLocal := zipArchive(zipFile{"entity/a.json", "{}", true, inHeader})
+	binary.LittleEndian.PutUint32(inLocal[18:], 1<<32-1)
+	// The descriptor's size, -4 as an int32, is the next header's offset less 16.
+	after := zipArchive(zipFile{"entity/a.json", "1234\xfc\xff\xff\xff5678PK\x03\x04", true, inBare})
+	for _, data := range [][]byte{inLocal, after} {
+		addChunks(t, data, 1<<20, inOrder, func([]byte) bool { return false })
 	}
 }
 
