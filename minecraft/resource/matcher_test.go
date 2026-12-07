@@ -90,7 +90,7 @@ func zipArchive(files ...zipFile) []byte {
 			buf.Write(sizes)
 		}
 	}
-	buf.WriteString("PK\x01\x02 the rest of the central directory")
+	buf.WriteString("PK\x01\x02 the rest of the central directory PK\x05\x06 and its end")
 	return buf.Bytes()
 }
 
@@ -176,6 +176,30 @@ func TestChunkMatcher_PackRoot(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestChunkMatcher_CutOffPack has an answer only once the archive's end passed, wherever it crosses chunks.
+func TestChunkMatcher_CutOffPack(t *testing.T) {
+	data := packArchive(t, map[string]string{"manifest.json": testManifest})
+	end := bytes.LastIndex(data, endRecord)
+	for size := 4; size <= len(data); size++ {
+		for _, order := range []func(int) []int{rand.Perm, inOrder} {
+			m := NewChunkMatcher("entity", 2, nil)
+			for _, i := range order(2) {
+				m.Add(uint32(i), [][]byte{data[:size], data[size:]}[i])
+			}
+			if _, ok := m.Matched(); !ok {
+				t.Fatalf("no answer for a whole pack split at %d", size)
+			}
+		}
+	}
+	for _, size := range []int{bytes.Index(data, centralHeader), end} {
+		m := NewChunkMatcher("entity", 1, nil)
+		m.Add(0, data[:size])
+		if _, ok := m.Matched(); ok {
+			t.Fatalf("answered for a pack cut off at %d of %d bytes", size, len(data))
+		}
 	}
 }
 

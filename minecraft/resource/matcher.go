@@ -33,6 +33,7 @@ const (
 var (
 	localHeader   = []byte("PK\x03\x04")
 	centralHeader = []byte("PK\x01\x02")
+	endRecord     = []byte("PK\x05\x06")
 
 	errUnfinished = errors.New("file continues in the next chunk")
 )
@@ -57,6 +58,7 @@ type ChunkMatcher struct {
 	manifestDir       string
 	manifestDepth     int
 	manifestAmbiguous bool
+	ended             bool                // whether the archive's end record passed
 	roots             map[string]struct{} // lower-case parents of the directories with a match
 }
 
@@ -76,10 +78,11 @@ func NewChunkMatcher(dir string, count uint32, match func(data []byte) bool) *Ch
 	}
 }
 
-// Matched reports whether a file in the chunks added so far matched. ok is false if they hold no pack: no
-// manifest, or several at the same depth. Both are final once Missing returns 0.
+// Matched reports whether a file in the chunks added so far matched. ok is false if they hold no
+// complete pack: no manifest, several at the same depth, or no end of the archive. Both are final once
+// Missing returns 0.
 func (m *ChunkMatcher) Matched() (matched, ok bool) {
-	if m.manifestDepth == 0 || m.manifestAmbiguous {
+	if m.manifestDepth == 0 || m.manifestAmbiguous || !m.ended {
 		return false, false
 	}
 	_, matched = m.roots[strings.ToLower(m.manifestDir)]
@@ -127,6 +130,7 @@ func (m *ChunkMatcher) Add(index uint32, data []byte) {
 // search reads the files whose header starts in data[:limit], and returns the part of data that may belong
 // to a file continuing after it.
 func (m *ChunkMatcher) search(data []byte, limit int) (tail []byte) {
+	m.ended = m.ended || bytes.Contains(data, endRecord)
 	for at := 0; ; at++ {
 		i := bytes.Index(data[at:], localHeader)
 		if i < 0 || at+i >= limit {
