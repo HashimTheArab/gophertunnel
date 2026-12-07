@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -420,6 +421,29 @@ func TestPacketHold_SetDelayDuringAStuckCloseReturns(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("SetDelay waited for Close's flush")
+	}
+}
+
+// A delay turned on while a flush runs is refused if Close starts before that flush ends, so it cannot hold
+// the connection's last packets.
+func TestPacketHold_SetDelayOvertakenByCloseIsRefused(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	hold := conn.NewPacketHold()
+	conn.encMu.Lock()
+	set := make(chan error, 1)
+	go func() { set <- hold.SetDelay(time.Hour) }()
+	for claimed := false; !claimed; runtime.Gosched() {
+		conn.sendMu.Lock()
+		claimed = conn.holds.delayed == hold
+		conn.sendMu.Unlock()
+	}
+	conn.closeHold()
+	conn.encMu.Unlock()
+	if err := <-set; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("SetDelay = %v, want net.ErrClosed", err)
+	}
+	if conn.delayNext != 0 {
+		t.Fatalf("a delay of %v still waits for the next flush", conn.delayNext)
 	}
 }
 

@@ -118,11 +118,16 @@ func (h *PacketHold) SetDelay(delay time.Duration) error {
 	}
 	conn.encMu.Lock()
 	defer conn.encMu.Unlock()
-	h.delay = delay
 	if delay > 0 && conn.delay.delay.Load() == 0 {
-		conn.delayNext = delay
+		conn.sendMu.Lock()
+		defer conn.sendMu.Unlock()
+		if conn.closedLocked() {
+			return net.ErrClosed
+		}
+		h.delay, conn.delayNext = delay, delay
 		return nil
 	}
+	h.delay = delay
 	conn.delayNext = 0
 	// Publishing can write to the transport, so it runs without sendMu.
 	err = conn.delay.set(delay)
