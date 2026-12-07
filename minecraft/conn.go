@@ -2730,7 +2730,7 @@ func (conn *Conn) handleDimensionData(pk *packet.DimensionData) error {
 	return nil
 }
 
-var hiveRegex = regexp.MustCompile(`.*\.hivebedrock\.network.*`)
+var hiveRegex = regexp.MustCompile(`(?i)^([a-z]+://)?([^/:]+\.)?(hivebedrock\.network|playhive\.com)\.?(:|/|$)`)
 
 // requestedChunkRadius is the chunk radius a client connection asks the server for after StartGame.
 const requestedChunkRadius = 16
