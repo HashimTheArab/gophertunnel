@@ -976,6 +976,7 @@ func TestHandoffAtStartGameDeliversStartupUnchangedAndSendsNoSpawnSequence(t *te
 	startGame := &packet.StartGame{WorldName: "Relayed", LevelID: "level-id", ServerID: "server-id", WorldID: "world-id", ScenarioID: "scenario", OwnerID: "owner", EntityRuntimeID: 7, EntityUniqueID: 7, BaseGameVersion: "1.26.50"}
 	startup := []packet.Packet{
 		&packet.DimensionData{},
+		&packet.VoxelShapes{CustomShapeCount: 1},
 		startGame,
 		&packet.ItemRegistry{Items: []protocol.ItemEntry{{Name: "minecraft:shield", RuntimeID: 355}}},
 		&packet.PlayStatus{Status: packet.PlayStatusPlayerSpawn},
@@ -1033,8 +1034,8 @@ func TestHandoffAtStartGameDeliversStartupUnchangedAndSendsNoSpawnSequence(t *te
 			t.Fatalf("relayed %T differs from the server's", want)
 		}
 	}
-	if conn.GameData().WorldName != "Relayed" || conn.shieldID.Load() != 355 {
-		t.Fatalf("relaying Conn did not record StartGame and the item table")
+	if data := conn.GameData(); data.WorldName != "Relayed" || data.VoxelShapes.CustomShapeCount != 1 || conn.shieldID.Load() != 355 {
+		t.Fatalf("relaying Conn did not record StartGame, the voxel shapes and the item table")
 	}
 	if err := conn.WritePacket(&packet.RequestChunkRadius{ChunkRadius: 7, MaxChunkRadius: 7}); err != nil {
 		t.Fatal(err)

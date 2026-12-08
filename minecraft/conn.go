@@ -1572,16 +1572,16 @@ func (conn *Conn) forward(pkData *packetData) error {
 	return nil
 }
 
-// relayStartupPacket records what the Conn needs from a relayed StartGame, DimensionData or ItemRegistry to
-// decode later packets, and reports whether it deferred a packet that arrived before StartGame. Every other
+// relayStartupPacket records what the Conn needs from a relayed StartGame, DimensionData, VoxelShapes or
+// ItemRegistry, and reports whether it deferred a packet that arrived before StartGame. Every other
 // relayed packet is left to the logged-in delivery, so it keeps its ordering.
 func (conn *Conn) relayStartupPacket(pkData *packetData) (bool, error) {
 	id := pkData.h.PacketID
-	if !conn.loggedIn && id != packet.IDStartGame && id != packet.IDDimensionData {
+	if !conn.loggedIn && id != packet.IDStartGame && id != packet.IDDimensionData && id != packet.IDVoxelShapes {
 		return false, nil
 	}
 	switch id {
-	case packet.IDStartGame, packet.IDDimensionData, packet.IDItemRegistry:
+	case packet.IDStartGame, packet.IDDimensionData, packet.IDVoxelShapes, packet.IDItemRegistry:
 		pks, err := pkData.probe(conn)
 		if err != nil {
 			return true, err
@@ -1593,6 +1593,8 @@ func (conn *Conn) relayStartupPacket(pkData *packetData) (bool, error) {
 				conn.loggedIn, conn.handedOff = true, true
 			case *packet.DimensionData:
 				_ = conn.handleDimensionData(pk)
+			case *packet.VoxelShapes:
+				_ = conn.handleVoxelShapes(pk)
 			case *packet.ItemRegistry:
 				conn.observeItems(pk.Items)
 			}
@@ -1601,7 +1603,7 @@ func (conn *Conn) relayStartupPacket(pkData *packetData) (bool, error) {
 	if conn.loggedIn {
 		return false, nil
 	}
-	// Keep early DimensionData beside other deferred login packets in receive order.
+	// Keep early DimensionData and VoxelShapes beside other deferred login packets in receive order.
 	conn.deferPacket(pkData)
 	return true, nil
 }
