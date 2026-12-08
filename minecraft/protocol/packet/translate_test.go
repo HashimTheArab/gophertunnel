@@ -43,7 +43,6 @@ var translatedIDFields = []string{
 	"AddPlayer.EntityLinks[].RiddenEntityUniqueID",
 	"AddPlayer.EntityLinks[].RiderEntityUniqueID",
 	"AddPlayer.EntityRuntimeID",
-	"AddVolumeEntity.EntityRuntimeID",
 	"AdventureSettings.PlayerUniqueID",
 	"AgentAnimation.EntityRuntimeID",
 	"Animate.EntityRuntimeID",
@@ -57,6 +56,7 @@ var translatedIDFields = []string{
 	"ClientBoundMapItemData.TrackedObjects[].EntityUniqueID",
 	"ClientCheatAbility.AbilityData.EntityUniqueID",
 	"ClientMovementPredictionSync.EntityUniqueID",
+	"ClientboundPlayAudioContent.Sound.AttachOptions.EntityRuntimeID",
 	"ClientboundStonecutterSetRecipe.PlayerUniqueID",
 	"CommandBlockUpdate.MinecartEntityRuntimeID",
 	"CommandOutput.CommandOrigin.PlayerUniqueID",
@@ -82,6 +82,7 @@ var translatedIDFields = []string{
 	"NPCDialogue.EntityUniqueID",
 	"NPCRequest.EntityRuntimeID",
 	"PhotoTransfer.OwnerEntityUniqueID",
+	"PlaySound.AttachOptions.EntityRuntimeID",
 	"PlayerAction.EntityRuntimeID",
 	"PlayerAuthInput.ClientPredictedVehicle",
 	"PlayerList.Entries[].EntityUniqueID",
@@ -89,7 +90,6 @@ var translatedIDFields = []string{
 	"PlayerUpdateEntityOverrides.EntityUniqueID",
 	"PrimitiveShapes.Shapes[].AttachedToEntityID",
 	"RemoveActor.EntityUniqueID",
-	"RemoveVolumeEntity.EntityRuntimeID",
 	"RequestPermissions.EntityUniqueID",
 	"Respawn.EntityRuntimeID",
 	"SetActorData.EntityRuntimeID",
@@ -597,18 +597,6 @@ func TestTranslateEntityIDsLegacyAndNestedFields(t *testing.T) {
 	translateSwap(block)
 	if block.EntityUniqueID != 20 {
 		t.Fatalf("update block synced unique ID = %v, want 20", block.EntityUniqueID)
-	}
-
-	volume := &AddVolumeEntity{EntityRuntimeID: 100}
-	translateSwap(volume)
-	if volume.EntityRuntimeID != 200 {
-		t.Fatalf("add volume runtime ID = %v, want 200", volume.EntityRuntimeID)
-	}
-
-	removeVolume := &RemoveVolumeEntity{EntityRuntimeID: 100}
-	translateSwap(removeVolume)
-	if removeVolume.EntityRuntimeID != 200 {
-		t.Fatalf("remove volume runtime ID = %v, want 200", removeVolume.EntityRuntimeID)
 	}
 
 	translateSwap(camera)

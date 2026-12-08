@@ -26,7 +26,6 @@ type Tracker struct {
 	players           map[uuid.UUID]int64
 	bossBars          map[int64]struct{}
 	effects           map[int32]struct{}
-	volumes           map[uint32]int32
 	containerOpen     bool
 	containerWindowID byte
 	containerType     byte
@@ -43,7 +42,6 @@ func NewTracker() *Tracker {
 		players:    make(map[uuid.UUID]int64),
 		bossBars:   make(map[int64]struct{}),
 		effects:    make(map[int32]struct{}),
-		volumes:    make(map[uint32]int32),
 	}
 }
 
@@ -54,7 +52,6 @@ func Tracked(pk packet.Packet) bool {
 	case *packet.SetDisplayObjective, *packet.RemoveObjective,
 		*packet.AddActor, *packet.AddItemActor, *packet.AddPainting, *packet.AddPlayer, *packet.RemoveActor,
 		*packet.PlayerList, *packet.BossEvent, *packet.MobEffect,
-		*packet.AddVolumeEntity, *packet.RemoveVolumeEntity,
 		*packet.ContainerOpen, *packet.ContainerClose:
 		return true
 	default:
@@ -117,10 +114,6 @@ func (t *Tracker) Observe(pk packet.Packet, self Self) {
 		} else {
 			t.effects[pk.EffectType] = struct{}{}
 		}
-	case *packet.AddVolumeEntity:
-		t.volumes[pk.EntityRuntimeID] = pk.Dimension
-	case *packet.RemoveVolumeEntity:
-		delete(t.volumes, pk.EntityRuntimeID)
 	case *packet.ContainerOpen:
 		t.containerOpen = true
 		t.containerWindowID, t.containerType = pk.WindowID, pk.ContainerType
@@ -149,7 +142,7 @@ func (t *Tracker) closeContainer(windowID byte) {
 func (t *Tracker) ClearPackets(self Self) []packet.Packet {
 	packets := make(
 		[]packet.Packet, 0,
-		len(t.objectives)+len(t.actors)+len(t.bossBars)+len(t.effects)+len(t.volumes)+8,
+		len(t.objectives)+len(t.actors)+len(t.bossBars)+len(t.effects)+8,
 	)
 	for name := range t.objectives {
 		packets = append(packets, &packet.RemoveObjective{ObjectiveName: name})
@@ -182,9 +175,6 @@ func (t *Tracker) ClearPackets(self Self) []packet.Packet {
 			Operation:       packet.MobEffectRemove,
 		})
 	}
-	for id, dimension := range t.volumes {
-		packets = append(packets, &packet.RemoveVolumeEntity{EntityRuntimeID: id, Dimension: dimension})
-	}
 	if t.containerOpen {
 		packets = append(packets, &packet.ContainerClose{
 			WindowID:      t.containerWindowID,
@@ -210,7 +200,6 @@ func (t *Tracker) ClearPackets(self Self) []packet.Packet {
 	}
 	t.bossBars = make(map[int64]struct{})
 	t.effects = make(map[int32]struct{})
-	t.volumes = make(map[uint32]int32)
 	t.containerOpen = false
 	return packets
 }

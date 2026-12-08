@@ -27,7 +27,7 @@ func TestHandleResourcePackStackRetainsUnknownOptionalEntry(t *testing.T) {
 		BaseGameVersion:              "1.26.44",
 		Experiments:                  []protocol.ExperimentData{{Name: "data_driven_items", Enabled: true}},
 		ExperimentsPreviouslyToggled: true,
-		IncludeEditorPacks:           true,
+		EditorPackTypes:              packet.EditorPackTypeCore,
 	}
 	if err := conn.handleResourcePackStack(pk); err != nil {
 		t.Fatalf("handle optional stack: %v", err)
@@ -46,10 +46,10 @@ func TestHandleResourcePackStackRetainsUnknownOptionalEntry(t *testing.T) {
 		t.Fatalf("unknown optional entry = (%v, %q, %q, %q)", entry.Pack(), entry.UUID(), entry.Version(), entry.SubPackName())
 	}
 	if snapshot.Required() || snapshot.BaseGameVersion() != "1.26.44" ||
-		len(snapshot.Experiments()) != 1 || !snapshot.ExperimentsPreviouslyToggled() || !snapshot.IncludeEditorPacks() {
-		t.Fatalf("stack metadata was not retained: required=%t base=%q experiments=%#v toggled=%t editor=%t",
+		len(snapshot.Experiments()) != 1 || !snapshot.ExperimentsPreviouslyToggled() || snapshot.EditorPackTypes() != packet.EditorPackTypeCore {
+		t.Fatalf("stack metadata was not retained: required=%t base=%q experiments=%#v toggled=%t editor=%d",
 			snapshot.Required(), snapshot.BaseGameVersion(), snapshot.Experiments(),
-			snapshot.ExperimentsPreviouslyToggled(), snapshot.IncludeEditorPacks())
+			snapshot.ExperimentsPreviouslyToggled(), snapshot.EditorPackTypes())
 	}
 	if !conn.TexturePacksRequired() {
 		t.Fatal("effective required state did not retain ResourcePacksInfo requirement")
@@ -232,7 +232,7 @@ func TestResourcePackSnapshotsPreserveWireMetadata(t *testing.T) {
 	}
 	offer := newResourcePackOfferSnapshot(&info, nil)
 	stackInfo := packet.ResourcePackStack{
-		TexturePackRequired: true, BaseGameVersion: "1.26.50", ExperimentsPreviouslyToggled: true, IncludeEditorPacks: true,
+		TexturePackRequired: true, BaseGameVersion: "1.26.50", ExperimentsPreviouslyToggled: true, EditorPackTypes: packet.EditorPackTypeCore,
 		TexturePacks: []protocol.StackResourcePack{{UUID: id.String(), Version: "1.0.0", SubPackName: "sub"}},
 		Experiments:  []protocol.ExperimentData{{Name: "experiment", Enabled: true}},
 	}

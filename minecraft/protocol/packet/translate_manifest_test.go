@@ -70,6 +70,15 @@ var idFieldFixtures = map[string]func() (Packet, func() int64){
 		pk := &ClientMovementPredictionSync{ActorFlags: protocol.NewBitset(protocol.EntityDataFlagCount), EntityUniqueID: idSentinel}
 		return pk, func() int64 { return pk.EntityUniqueID }
 	},
+	"PlaySound.AttachOptions.EntityRuntimeID": func() (Packet, func() int64) {
+		pk := &PlaySound{AttachOptions: protocol.Option(protocol.SoundAttachOptions{EntityRuntimeID: idSentinel})}
+		return pk, func() int64 { attach, _ := pk.AttachOptions.Value(); return int64(attach.EntityRuntimeID) }
+	},
+	"ClientboundPlayAudioContent.Sound.AttachOptions.EntityRuntimeID": func() (Packet, func() int64) {
+		pk := &ClientboundPlayAudioContent{}
+		pk.Sound.AttachOptions = protocol.Option(protocol.SoundAttachOptions{EntityRuntimeID: idSentinel})
+		return pk, func() int64 { attach, _ := pk.Sound.AttachOptions.Value(); return int64(attach.EntityRuntimeID) }
+	},
 	"Event.EntityRuntimeID": func() (Packet, func() int64) {
 		pk := &Event{EntityRuntimeID: idSentinel, Event: &protocol.AchievementAwardedEvent{}}
 		return pk, func() int64 { return pk.EntityRuntimeID }

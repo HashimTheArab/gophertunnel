@@ -83,6 +83,10 @@ var exemptedPacks = []exemptedResourcePack{
 		uuid:    "0fba4063-dba1-4281-9b89-ff9390653530",
 		version: "1.0.0",
 	},
+	{
+		uuid:    "44244b83-63dd-44f1-8371-f3afdec4807f",
+		version: "0.0.1",
+	},
 }
 
 var disconnectReasons = map[int32]string{
@@ -228,6 +232,15 @@ var disconnectReasons = map[int32]string{
 	packet.DisconnectReasonMissingStructureData:                          "Some structure data is missing.",
 	packet.DisconnectReasonUnsupportedTransport:                          "This server uses a connection type your game doesn't support.",
 	packet.DisconnectReasonSubClientLoginNotBound:                        "The extra player could not be linked to this game.",
+	packet.DisconnectReasonSessionRuntimeError:                           "Something went wrong while joining the session.",
+	packet.DisconnectReasonSessionInvalidResponse:                        "The session service sent an answer the game couldn't read.",
+	packet.DisconnectReasonSessionNetworkError:                           "The session service could not be reached.",
+	packet.DisconnectReasonSessionServiceError:                           "The session service had a problem.",
+	packet.DisconnectReasonSessionServiceUnavailable:                     "The session service is not available right now.",
+	packet.DisconnectReasonSessionThrottled:                              "Too many tries to join. Please wait a moment and try again.",
+	packet.DisconnectReasonSessionRequestRejected:                        "The session service rejected the request to join.",
+	packet.DisconnectReasonSessionUnknownError:                           "An unknown session error has occurred.",
+	packet.DisconnectReasonBrokenData:                                    "Some of the data received was broken.",
 }
 
 // Handoff names where a Conn's automatic packet handling ends and the caller takes over the connection.
@@ -1593,13 +1606,13 @@ func (conn *Conn) relayStartupPacket(pkData *packetData) (bool, error) {
 	return true, nil
 }
 
-// observeStartGame records the world settings while preserving dimension definitions received earlier.
+// observeStartGame records the world settings while preserving dimension definitions and voxel shapes received earlier.
 func (conn *Conn) observeStartGame(pk *packet.StartGame) {
 	conn.gameDataMu.Lock()
 	defer conn.gameDataMu.Unlock()
-	dimensions := conn.gameData.Dimensions
+	dimensions, voxelShapes := conn.gameData.Dimensions, conn.gameData.VoxelShapes
 	conn.gameData = GameDataFromStartGame(pk)
-	conn.gameData.Dimensions = dimensions
+	conn.gameData.Dimensions, conn.gameData.VoxelShapes = dimensions, voxelShapes
 }
 
 // observeItems records the item table used to decode shield item stacks.
@@ -1813,6 +1826,8 @@ func (conn *Conn) handlePacket(pk packet.Packet) error {
 		return conn.handleChunkRadiusUpdated(pk)
 	case *packet.DimensionData:
 		return conn.handleDimensionData(pk)
+	case *packet.VoxelShapes:
+		return conn.handleVoxelShapes(pk)
 	}
 	return nil
 }
@@ -1865,6 +1880,7 @@ func (conn *Conn) handleRequestNetworkSettings(pk *packet.RequestNetworkSettings
 	if err := conn.WritePacket(&packet.NetworkSettings{
 		CompressionThreshold: uint16(conn.compressionThreshold),
 		CompressionAlgorithm: conn.compression.EncodeCompression(),
+		SCTPRecoveryProfile:  packet.SCTPRecoveryProfileFast,
 	}); err != nil {
 		return fmt.Errorf("send NetworkSettings: %w", err)
 	}
@@ -2421,7 +2437,7 @@ func (conn *Conn) handleResourcePackStack(pk *packet.ResourcePackStack) error {
 	snapshot := newResourcePackStackSnapshot(pk, conn.resourcePacks)
 	conn.resourcePackStack = &snapshot
 	conn.packMu.Unlock()
-	conn.expect(packet.IDDimensionData, packet.IDStartGame)
+	conn.expect(packet.IDDimensionData, packet.IDVoxelShapes, packet.IDStartGame)
 	_ = conn.WritePacket(&packet.ResourcePackClientResponse{Response: packet.PackResponseCompleted})
 	return nil
 }
@@ -2501,7 +2517,11 @@ func (conn *Conn) startGame() error {
 	}); err != nil {
 		return err
 	}
-	if err := conn.WritePacket(&packet.VoxelShapes{}); err != nil {
+	if err := conn.WritePacket(&packet.VoxelShapes{
+		Shapes:           data.VoxelShapes.Shapes,
+		NameMap:          data.VoxelShapes.NameMap,
+		CustomShapeCount: data.VoxelShapes.CustomShapeCount,
+	}); err != nil {
 		return err
 	}
 	pk := StartGameFromGameData(data)
@@ -2744,6 +2764,18 @@ func (conn *Conn) handleDimensionData(pk *packet.DimensionData) error {
 	conn.gameDataMu.Lock()
 	conn.gameData.Dimensions = pk.Definitions
 	conn.gameDataMu.Unlock()
+	return nil
+}
+
+// handleVoxelShapes records the voxel shapes sent before StartGame.
+func (conn *Conn) handleVoxelShapes(pk *packet.VoxelShapes) error {
+	conn.gameDataMu.Lock()
+	defer conn.gameDataMu.Unlock()
+	conn.gameData.VoxelShapes = protocol.VoxelShapes{
+		Shapes:           pk.Shapes,
+		NameMap:          pk.NameMap,
+		CustomShapeCount: pk.CustomShapeCount,
+	}
 	return nil
 }
 

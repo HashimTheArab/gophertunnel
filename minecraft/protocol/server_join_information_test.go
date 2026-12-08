@@ -48,17 +48,17 @@ func TestServerJoinInformation_PresenceWireFormat(t *testing.T) {
 	}{
 		{
 			name: "no presence information",
-			want: []byte{0, 0, 0},
+			want: []byte{0, 0, 0, 0},
 		},
 		{
 			name: "default presence information",
 			info: ServerJoinInformation{PresenceInfo: Option(PresenceInfo{})},
-			want: []byte{0, 0, 1, 0},
+			want: []byte{0, 0, 1, 0, 0},
 		},
 		{
 			name: "rich presence override",
 			info: ServerJoinInformation{PresenceInfo: Option(PresenceInfo{RichPresenceID: Option("rp")})},
-			want: []byte{0, 0, 1, 1, 2, 'r', 'p'},
+			want: []byte{0, 0, 1, 1, 2, 'r', 'p', 0},
 		},
 	}
 	for _, tt := range tests {

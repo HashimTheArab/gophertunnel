@@ -1323,10 +1323,10 @@ func TestWrittenItemRegistrySetsTheShieldID(t *testing.T) {
 
 // A NetherNet server that repeats NetworkSettings as a bare packet after Login is joined as vanilla
 // joins it: the message has no compression byte, so it is dropped and the login carries on. The
-// bytes are those a live server sends.
+// bytes are those a live server sends, with the recovery profile 1.26.70 appends.
 func TestDialContextDropsBareNetworkSettingsOverNetherNet(t *testing.T) {
-	framedSettings := []byte{0x0c, 0x8f, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
-	bareSettings := []byte{0x8f, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+	framedSettings := []byte{0x0d, 0x8f, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+	bareSettings := []byte{0x8f, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
 	network := newScriptedDialNetwork(func(raw net.Conn) error {
 		conn := unbatchedConn{raw}
 		decoder, encoder := packet.NewDecoder(conn), packet.NewEncoder(conn)

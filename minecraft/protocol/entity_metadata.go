@@ -288,6 +288,9 @@ const (
 	EntityDataFlagUsesUniformAirDrag
 	EntityDataFlagNameplateDepthTested
 	EntityDataFlagNotPickableFromInside
+	// Two trailing actor flags without published names.
+	_
+	_
 	EntityDataFlagCount
 )
 
