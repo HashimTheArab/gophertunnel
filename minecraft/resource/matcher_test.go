@@ -273,6 +273,21 @@ func TestChunkMatcher_OtherFoldersKeepWork(t *testing.T) {
 	}
 }
 
+// TestChunkMatcher_BoundsOverlappingFiles sends stored files that all contain the ones after them.
+func TestChunkMatcher_BoundsOverlappingFiles(t *testing.T) {
+	file := zipArchive(zipFile{"entity/a.json", "", true, inHeader})
+	binary.LittleEndian.PutUint32(file[18:], maxMatcherFile)
+	data := append(bytes.Repeat(file, 1000), make([]byte, maxMatcherFile)...)
+	var read int
+	addChunks(t, data, len(data), inOrder, func(data []byte) bool {
+		read += len(data)
+		return false
+	})
+	if read == 0 || read > maxMatcherWork {
+		t.Fatalf("read %d bytes of a %d byte pack, want at most %d", read, len(data), maxMatcherWork)
+	}
+}
+
 // TestChunkMatcher_HugeSizes survives sizes that don't fit an int. Run it with GOARCH=386: 64-bit ints fit them all.
 func TestChunkMatcher_HugeSizes(t *testing.T) {
 	inLocal := zipArchive(zipFile{"entity/a.json", "{}", true, inHeader})

@@ -222,6 +222,7 @@ func readContent(data []byte, start int, work *int) ([]byte, error) {
 		if int64(len(content)) < size {
 			return nil, errUnfinished
 		}
+		*work += int(size)
 		return content[:size], nil
 	}
 	// The size follows the data, in a descriptor with or without a signature, before the next header.
