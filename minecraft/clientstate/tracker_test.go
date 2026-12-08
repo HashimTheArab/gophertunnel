@@ -26,10 +26,10 @@ func clearByType(t *Tracker, self Self) map[string][]packet.Packet {
 			key = "bossbar"
 		case *packet.MobEffect:
 			key = "effect"
-		case *packet.RemoveVolumeEntity:
-			key = "volume"
 		case *packet.ContainerClose:
 			key = "container"
+		case *packet.VirtualContainerClose:
+			key = "virtual_container"
 		default:
 			key = "tail"
 		}
@@ -47,8 +47,8 @@ func TestClearPacketsRoundTrip(t *testing.T) {
 	tr.Observe(&packet.AddPainting{EntityUniqueID: 4, EntityRuntimeID: 4}, testSelf)
 	tr.Observe(&packet.BossEvent{BossEntityUniqueID: 5, EventType: packet.BossEventShow}, testSelf)
 	tr.Observe(&packet.MobEffect{EntityRuntimeID: 1, EffectType: 9, Operation: packet.MobEffectAdd}, testSelf)
-	tr.Observe(&packet.AddVolumeEntity{EntityRuntimeID: 6, Dimension: 1}, testSelf)
 	tr.Observe(&packet.ContainerOpen{WindowID: 7, ContainerType: 0}, testSelf)
+	tr.Observe(&packet.VirtualContainerOpen{WindowID: 8, SessionID: 42}, testSelf)
 
 	byType := clearByType(tr, testSelf)
 	if n := len(byType["objective"]); n != 1 {
@@ -66,10 +66,10 @@ func TestClearPacketsRoundTrip(t *testing.T) {
 	if n := len(byType["container"]); n != 1 {
 		t.Errorf("container closes: got %d, want 1", n)
 	}
-	if n := len(byType["volume"]); n != 1 {
-		t.Errorf("volume removals: got %d, want 1", n)
-	} else if volume := byType["volume"][0].(*packet.RemoveVolumeEntity); volume.EntityRuntimeID != 6 || volume.Dimension != 1 {
-		t.Errorf("volume removal: got runtime ID %d dimension %d", volume.EntityRuntimeID, volume.Dimension)
+	if n := len(byType["virtual_container"]); n != 1 {
+		t.Errorf("virtual container closes: got %d, want 1", n)
+	} else if vc := byType["virtual_container"][0].(*packet.VirtualContainerClose); vc.SessionID != 42 || vc.Kind != packet.VirtualContainerCloseKindRequest || vc.Cause != packet.VirtualContainerCloseCauseServerRequested {
+		t.Errorf("virtual container close: got %+v", vc)
 	}
 	effect := byType["effect"][0].(*packet.MobEffect)
 	if effect.EntityRuntimeID != testSelf.RuntimeID || effect.Operation != packet.MobEffectRemove {
@@ -99,8 +99,8 @@ func TestObserveRemovals(t *testing.T) {
 	tr.Observe(&packet.BossEvent{BossEntityUniqueID: 5, EventType: packet.BossEventUnregisterPlayer}, testSelf)
 	tr.Observe(&packet.MobEffect{EntityRuntimeID: 1, EffectType: 9, Operation: packet.MobEffectAdd}, testSelf)
 	tr.Observe(&packet.MobEffect{EntityRuntimeID: 1, EffectType: 9, Operation: packet.MobEffectRemove}, testSelf)
-	tr.Observe(&packet.AddVolumeEntity{EntityRuntimeID: 6, Dimension: 1}, testSelf)
-	tr.Observe(&packet.RemoveVolumeEntity{EntityRuntimeID: 6, Dimension: 1}, testSelf)
+	tr.Observe(&packet.VirtualContainerOpen{WindowID: 8, SessionID: 42}, testSelf)
+	tr.Observe(&packet.VirtualContainerClose{SessionID: 42}, testSelf)
 
 	for key, packets := range clearByType(tr, testSelf) {
 		if key != "tail" {
@@ -197,6 +197,18 @@ func TestObserveClientContainerClose(t *testing.T) {
 	if n := len(clearByType(tr, testSelf)["container"]); n != 1 {
 		t.Errorf("container closes after mismatched close: got %d, want 1", n)
 	}
+
+	// Same for virtual containers keyed by session ID.
+	tr.Observe(&packet.VirtualContainerOpen{WindowID: 8, SessionID: 42}, testSelf)
+	tr.ObserveClient(&packet.VirtualContainerClose{SessionID: 42})
+	if n := len(clearByType(tr, testSelf)["virtual_container"]); n != 0 {
+		t.Errorf("virtual container closes after client close: got %d, want 0", n)
+	}
+	tr.Observe(&packet.VirtualContainerOpen{WindowID: 8, SessionID: 42}, testSelf)
+	tr.ObserveClient(&packet.VirtualContainerClose{SessionID: 99})
+	if n := len(clearByType(tr, testSelf)["virtual_container"]); n != 1 {
+		t.Errorf("virtual container closes after mismatched close: got %d, want 1", n)
+	}
 }
 
 // Effects on other entities are the server's problem, not sweep state.
@@ -223,8 +235,8 @@ func TestTrackedMatchesObserve(t *testing.T) {
 		&packet.SetDisplayObjective{}, &packet.RemoveObjective{},
 		&packet.AddActor{}, &packet.AddItemActor{}, &packet.AddPainting{}, &packet.AddPlayer{}, &packet.RemoveActor{},
 		&packet.PlayerList{}, &packet.BossEvent{}, &packet.MobEffect{},
-		&packet.AddVolumeEntity{}, &packet.RemoveVolumeEntity{},
 		&packet.ContainerOpen{}, &packet.ContainerClose{},
+		&packet.VirtualContainerOpen{}, &packet.VirtualContainerClose{},
 	}
 	for _, pk := range tracked {
 		if !Tracked(pk) {

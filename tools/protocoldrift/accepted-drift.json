@@ -1,27 +1,11 @@
 {
   "comment": "Packets whose encoding differs from the BDS-derived schemas and which are reviewed and accepted. Anything NOT listed here fails the check. Every entry must say why the difference is acceptable and what would settle it; 'not investigated' is not a reason to add one.",
-  "minecraft_version": "1.26.50",
-  "protocol_version": 2193,
+  "minecraft_version": "1.26.70",
+  "protocol_version": 2259,
   "oracle": {
     "repository": "https://github.com/endstonemc/protocol-docs.git",
-    "revision": "becee3c5a119f6d8aefa0130b7978c87b2bda764",
-    "minecraft_version": "1.26.50.5"
+    "revision": "607415a3344072918138c96e60068f230730d3e1",
+    "minecraft_version": "1.26.70.3"
   },
-  "packets": [
-    {
-      "id": 190,
-      "name": "EditorNetwork",
-      "reason": "gophertunnel is very likely correct. It writes a bool then one NetworkLittleEndian NBT payload, and CloudburstMC does the same; the BDS dump appears to describe the payload's interior (a variant name and data) rather than its framing."
-    },
-    {
-      "id": 90,
-      "name": "StructureBlockUpdate",
-      "reason": "Unsettled optionality. gophertunnel writes both structure names unconditionally; the BDS dump marks the redacted name optional. Needs a packet capture."
-    },
-    {
-      "id": 137,
-      "name": "EducationSettings",
-      "reason": "Both sources agree the packet has optionals - gophertunnel uses OptionalFunc for CanModifyBlocks and OverrideURI and OptionalMarshaler for ExternalLinkSettings - but the presence boundaries land at different positions. Needs per-field adjudication."
-    }
-  ]
+  "packets": []
 }

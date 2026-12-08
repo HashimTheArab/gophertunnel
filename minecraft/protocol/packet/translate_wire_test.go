@@ -14,7 +14,6 @@ import (
 // method that delegates to a different primitive than the one it replaced fails here.
 // The PlayerAuthInput fixture omits the six outer presence bytes removed in protocol 2193.
 var wireGolden = map[string]string{
-	"AddVolumeEntity":                 "848688080a000000000000000000000000",
 	"CameraInstruction":               "0000000100080706050403020100000001080706050403020100",
 	"CommandRequest":                  "0006706c61796572000000000000000000000000000000000008070605040302010000",
 	"EventEntityInteract":             "8a9098a0200200018a9098a02000000000",
@@ -22,7 +21,6 @@ var wireGolden = map[string]string{
 	"MovePlayer":                      "85888c9010000000000000000000000000000000000000000000000000000085888c90100000",
 	"NPCDialogue":                     "08070605040302010000000000",
 	"PlayerAuthInputPredictedVehicle": "0000000000000000000000000000000000000000000000000000000000000000015a00000000000000000000000000000000000000000000000000000000018a9098a02000000000000000000000000000000000000000000000000000000000",
-	"RemoveVolumeEntity":              "8486880800",
 	"UpdateAbilities":                 "0807060504030201000000",
 	"UpdateBlockSynced":               "00000000000085888c901000",
 	"UpdateSubChunkBlocks":            "00000001000000000085888c90100000",
@@ -43,8 +41,6 @@ func wireGoldenFixtures() map[string]Packet {
 	return map[string]Packet{
 		"PlayerAuthInputPredictedVehicle": input,
 		"NPCDialogue":                     &NPCDialogue{EntityUniqueID: 0x0102030405060708},
-		"AddVolumeEntity":                 &AddVolumeEntity{EntityRuntimeID: 0x01020304, EntityMetadata: map[string]any{}},
-		"RemoveVolumeEntity":              &RemoveVolumeEntity{EntityRuntimeID: 0x01020304},
 		"UpdateBlockSynced":               &UpdateBlockSynced{EntityUniqueID: 0x0102030405},
 		"UpdateSubChunkBlocks":            &UpdateSubChunkBlocks{Blocks: []protocol.BlockChangeEntry{{SyncedUpdateEntityUniqueID: 0x0102030405}}},
 		"EventEntityInteract":             &Event{EntityRuntimeID: 0x0102030405, Event: &protocol.EntityInteractEvent{InteractedEntityID: 0x0102030405}},

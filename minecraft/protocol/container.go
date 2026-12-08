@@ -68,10 +68,11 @@ const (
 	ContainerRecipeFood
 	ContainerRecipeBlocks
 	ContainerRecipeFurnaceItems
-	ContainerReservedA
-	ContainerReservedB
-	ContainerReservedC
-	ContainerReservedD
+	ContainerDiscPressBlock
+	ContainerDiscPressDye
+	ContainerDiscPressDisc
+	ContainerDiscPressResultPreview
+	ContainerVirtualContainer
 
 	// ContainerCount is the number of valid container IDs.
 	ContainerCount
@@ -116,6 +117,9 @@ const (
 	ContainerTypeChestBoat
 	ContainerTypeDecoratedPot
 	ContainerTypeCrafter
+	_
+	ContainerTypeDiscPress
+	ContainerTypeVirtualContainer
 )
 
 // ContainerTypeSlotCount returns the fixed number of slots exposed by a
