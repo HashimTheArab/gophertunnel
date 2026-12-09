@@ -2820,6 +2820,7 @@ func StartGameFromGameData(data GameData) *packet.StartGame {
 		EntityRuntimeID:              data.EntityRuntimeID,
 		PlayerGameMode:               data.PlayerGameMode,
 		BaseGameVersion:              data.BaseGameVersion,
+		LevelID:                      data.LevelID,
 		PlayerPosition:               data.PlayerPosition,
 		Pitch:                        data.Pitch,
 		Yaw:                          data.Yaw,
@@ -2851,10 +2852,17 @@ func StartGameFromGameData(data GameData) *packet.StartGame {
 		UseBlockNetworkIDHashes:      data.UseBlockNetworkIDHashes,
 		PropertyData:                 data.PropertyData,
 		MultiPlayerCorrelationID:     data.MultiPlayerCorrelationID,
+		ServerJoinInformation: protocol.Option(protocol.ServerJoinInformation{
+			ManagedChatJoinInfo: protocol.Option(protocol.ManagedChatJoinInfo{
+				Enabled: data.ManagedChatEnabled,
+			}),
+		}),
 	}
 }
 
 func GameDataFromStartGame(pk *packet.StartGame) GameData {
+	joinInfo, hasJoinInfo := pk.ServerJoinInformation.Value()
+	managedChat, hasManagedChat := joinInfo.ManagedChatJoinInfo.Value()
 	return GameData{
 		Difficulty:                   pk.Difficulty,
 		WorldName:                    pk.WorldName,
@@ -2863,6 +2871,7 @@ func GameDataFromStartGame(pk *packet.StartGame) GameData {
 		EntityRuntimeID:              pk.EntityRuntimeID,
 		PlayerGameMode:               pk.PlayerGameMode,
 		BaseGameVersion:              pk.BaseGameVersion,
+		LevelID:                      pk.LevelID,
 		PlayerPosition:               pk.PlayerPosition,
 		Pitch:                        pk.Pitch,
 		Yaw:                          pk.Yaw,
@@ -2894,6 +2903,7 @@ func GameDataFromStartGame(pk *packet.StartGame) GameData {
 		UseBlockNetworkIDHashes:      pk.UseBlockNetworkIDHashes,
 		PropertyData:                 pk.PropertyData,
 		MultiPlayerCorrelationID:     pk.MultiPlayerCorrelationID,
+		ManagedChatEnabled:           hasJoinInfo && hasManagedChat && managedChat.Enabled,
 	}
 }
 
