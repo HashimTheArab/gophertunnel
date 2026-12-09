@@ -974,6 +974,9 @@ func TestDialContextForwardClientCacheStatusIgnoredOutsideHandoffAfterLogin(t *t
 // caller's own RequestChunkRadius is the first packet the server sees after StartGame.
 func TestHandoffAtStartGameDeliversStartupUnchangedAndSendsNoSpawnSequence(t *testing.T) {
 	startGame := &packet.StartGame{WorldName: "Relayed", LevelID: "level-id", ServerID: "server-id", WorldID: "world-id", ScenarioID: "scenario", OwnerID: "owner", EntityRuntimeID: 7, EntityUniqueID: 7, BaseGameVersion: "1.26.50"}
+	startGame.ServerJoinInformation = protocol.Option(protocol.ServerJoinInformation{
+		ManagedChatJoinInfo: protocol.Option(protocol.ManagedChatJoinInfo{Enabled: true}),
+	})
 	startup := []packet.Packet{
 		&packet.DimensionData{},
 		startGame,
@@ -1035,6 +1038,9 @@ func TestHandoffAtStartGameDeliversStartupUnchangedAndSendsNoSpawnSequence(t *te
 	}
 	if conn.GameData().WorldName != "Relayed" || conn.shieldID.Load() != 355 {
 		t.Fatalf("relaying Conn did not record StartGame and the item table")
+	}
+	if data := conn.GameData(); data.LevelID != startGame.LevelID || !data.ManagedChatEnabled {
+		t.Fatalf("GameData got level ID %q and managed chat %t", data.LevelID, data.ManagedChatEnabled)
 	}
 	if err := conn.WritePacket(&packet.RequestChunkRadius{ChunkRadius: 7, MaxChunkRadius: 7}); err != nil {
 		t.Fatal(err)
