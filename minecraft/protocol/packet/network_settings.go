@@ -36,7 +36,8 @@ type NetworkSettings struct {
 	// when throttling is enabled.
 	ClientThrottleScalar float32
 	// SCTPRecoveryProfile specifies which recovery profile is used when retrying lost data. It is one of the
-	// SCTPRecoveryProfile constants above.
+	// SCTPRecoveryProfile constants above. Servers that predate the field omit it, which reads as
+	// SCTPRecoveryProfileDefault.
 	SCTPRecoveryProfile uint8
 }
 
@@ -51,5 +52,9 @@ func (pk *NetworkSettings) Marshal(io protocol.IO) {
 	io.Bool(&pk.ClientThrottle)
 	io.Uint8(&pk.ClientThrottleThreshold)
 	io.Float32(&pk.ClientThrottleScalar)
+	if r, ok := io.(*protocol.Reader); ok && r.Exhausted() {
+		pk.SCTPRecoveryProfile = SCTPRecoveryProfileDefault
+		return
+	}
 	io.Uint8(&pk.SCTPRecoveryProfile)
 }
