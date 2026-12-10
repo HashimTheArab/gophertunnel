@@ -51,7 +51,7 @@ func (pk *NetworkSettings) Marshal(io protocol.IO) {
 	io.Bool(&pk.ClientThrottle)
 	io.Uint8(&pk.ClientThrottleThreshold)
 	io.Float32(&pk.ClientThrottleScalar)
-	if r, ok := io.(*protocol.Reader); ok && r.Exhausted() {
+	if r, ok := io.(interface{ Exhausted() bool }); ok && r.Exhausted() {
 		return
 	}
 	io.Uint8(&pk.SCTPRecoveryProfile)
