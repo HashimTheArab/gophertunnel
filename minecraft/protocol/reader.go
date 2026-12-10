@@ -662,6 +662,12 @@ func (r *Reader) checkRemaining(length int, field string) {
 	}
 }
 
+// Exhausted reports whether a payload of known length has been fully read.
+func (r *Reader) Exhausted() bool {
+	remaining, ok := r.r.(interface{ Len() int })
+	return ok && remaining.Len() == 0
+}
+
 // ShieldID returns the shield ID provided to the reader.
 func (r *Reader) ShieldID() int32 {
 	return r.shieldID
