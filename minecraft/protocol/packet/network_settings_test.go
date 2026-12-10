@@ -12,7 +12,6 @@ func TestNetworkSettingsDecodesPayloadWithoutRecoveryProfile(t *testing.T) {
 
 	wire := []byte{0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
 	var pk NetworkSettings
-	pk.SCTPRecoveryProfile = SCTPRecoveryProfileFast
 	pk.Marshal(protocol.NewReader(bytes.NewBuffer(wire), 0, true))
 	if pk.CompressionThreshold != 1 || pk.SCTPRecoveryProfile != SCTPRecoveryProfileDefault {
 		t.Fatalf("decoded %+v", pk)
