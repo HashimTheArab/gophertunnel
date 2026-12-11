@@ -190,6 +190,9 @@ func TestClientDataValidateServerAddress(t *testing.T) {
 		{address: "https://play.example.com:443:19132", valid: true},
 		{address: "https://play.example.com:443:65535", valid: true},
 		{address: "https://play.example.com:443:x", valid: false},
+		{address: "https://play.example.com:443:65536", valid: false},
+		{address: "https://play.example.com:443:0", valid: false},
+		{address: "https://play.example.com:443:", valid: false},
 		{address: "ftp://play.example.com:443:19132", valid: false},
 	} {
 		data := ClientData{DeviceOS: 1, GameVersion: "1.26.70", LanguageCode: "en_US", SkinID: "skin", ThirdPartyName: "Steve", ServerAddress: tc.address}

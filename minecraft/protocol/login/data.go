@@ -584,10 +584,11 @@ func SplitServerAddress(address string) (host string, port uint16, ok bool) {
 }
 
 // parseURLServerAddress parses the URL form of a ServerAddress. When the probed URL names a port of its
-// own, the joined port appended after it replaces that port.
+// own, a valid joined port appended after it replaces that port.
 func parseURLServerAddress(address string) (*url.URL, error) {
 	if ind := strings.LastIndex(address, ":"); ind > 0 {
-		if u, err := url.Parse(address[:ind]); err == nil && u.Port() != "" {
+		joined, err := strconv.ParseUint(address[ind+1:], 10, 16)
+		if u, urlErr := url.Parse(address[:ind]); err == nil && joined != 0 && urlErr == nil && u.Port() != "" {
 			address = strings.TrimSuffix(address[:ind], ":"+u.Port()) + address[ind:]
 		}
 	}
