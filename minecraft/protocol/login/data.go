@@ -587,12 +587,8 @@ func SplitServerAddress(address string) (host string, port uint16, ok bool) {
 // own, the joined port appended after it replaces that port.
 func parseURLServerAddress(address string) (*url.URL, error) {
 	if ind := strings.LastIndex(address, ":"); ind > 0 {
-		joinedPort := address[ind+1:]
 		if u, err := url.Parse(address[:ind]); err == nil && u.Port() != "" {
-			if _, err := strconv.ParseUint(joinedPort, 10, 16); err == nil {
-				u.Host = net.JoinHostPort(u.Hostname(), joinedPort)
-				return u, nil
-			}
+			address = strings.TrimSuffix(address[:ind], ":"+u.Port()) + address[ind:]
 		}
 	}
 	return url.Parse(address)
