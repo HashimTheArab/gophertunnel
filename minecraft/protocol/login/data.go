@@ -17,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
-	"golang.org/x/text/language"
 )
 
 // IdentityData contains identity data of the player logged in.
@@ -602,9 +601,6 @@ func (data ClientData) Validate() error {
 	}
 	if !checkVersion(data.GameVersion) {
 		return fmt.Errorf("GameVersion must only contain dots and numbers, but got %v", data.GameVersion)
-	}
-	if _, err := language.Parse(strings.Replace(data.LanguageCode, "_", "-", 1)); err != nil {
-		return fmt.Errorf("LanguageCode must be a valid BCP-47 ISO language code, but got %v", data.LanguageCode)
 	}
 	if _, err := uuid.Parse(data.PlatformOfflineID); err != nil && len(data.PlatformOfflineID) != 0 {
 		return fmt.Errorf("PlatformOfflineID must be parseable as a valid UUID or empty, but got %v", data.PlatformOfflineID)
