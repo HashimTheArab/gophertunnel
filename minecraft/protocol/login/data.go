@@ -142,8 +142,9 @@ type ClientData struct {
 	ClientEditorConnectionIntent int
 	// ClientIsEditorCapable specifies if the client supports editor features.
 	ClientIsEditorCapable bool
-	// LanguageCode is the language code of the player. It looks like 'en_UK'. It follows the ISO language
-	// codes, but hyphens ('-') are replaced with underscores. ('_')
+	// LanguageCode is the language code of the player. It looks like 'en_UK': an ISO language code with
+	// hyphens ('-') replaced with underscores ('_'). It is not validated, and clients may send codes that
+	// are not registered ISO codes, such as 'cz_CZ'.
 	LanguageCode string
 	// PersonaSkin specifies if the skin was a persona skin, meaning that it was created through the in-game
 	// skin creator.
