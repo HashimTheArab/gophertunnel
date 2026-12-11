@@ -163,6 +163,8 @@ func TestSplitServerAddress(t *testing.T) {
 		{in: "http://127.0.0.1:19132", host: "127.0.0.1", port: 19132, ok: true},
 		{in: "http://127.0.0.1:19132:19132", host: "127.0.0.1", port: 19132, ok: true},
 		{in: "https://play.example.com:443:443", host: "play.example.com", port: 443, ok: true},
+		{in: "https://play.example.com:443:19132", host: "play.example.com", port: 19132, ok: true},
+		{in: "https://play.example.com:443:x"},
 		{in: "https://[::1]:19133", host: "::1", port: 19133, ok: true},
 		{in: ":0"},
 		{in: ""},
@@ -173,6 +175,26 @@ func TestSplitServerAddress(t *testing.T) {
 		host, port, ok := SplitServerAddress(tc.in)
 		if host != tc.host || port != tc.port || ok != tc.ok {
 			t.Errorf("SplitServerAddress(%q) = %q, %d, %v; want %q, %d, %v", tc.in, host, port, ok, tc.host, tc.port, tc.ok)
+		}
+	}
+}
+
+func TestClientDataValidateServerAddress(t *testing.T) {
+	for _, tc := range []struct {
+		address string
+		valid   bool
+	}{
+		{address: "127.0.0.1:19132", valid: true},
+		{address: "https://play.example.com:19132", valid: true},
+		{address: "https://play.example.com:443:443", valid: true},
+		{address: "https://play.example.com:443:19132", valid: true},
+		{address: "https://play.example.com:443:65535", valid: true},
+		{address: "https://play.example.com:443:x", valid: false},
+		{address: "ftp://play.example.com:443:19132", valid: false},
+	} {
+		data := ClientData{DeviceOS: 1, GameVersion: "1.26.70", LanguageCode: "en_US", SkinID: "skin", ThirdPartyName: "Steve", ServerAddress: tc.address}
+		if err := data.Validate(); (err == nil) != tc.valid {
+			t.Errorf("Validate() with ServerAddress %q = %v, want valid %v", tc.address, err, tc.valid)
 		}
 	}
 }

@@ -583,12 +583,16 @@ func SplitServerAddress(address string) (host string, port uint16, ok bool) {
 	return host, uint16(p), true
 }
 
-// parseURLServerAddress parses the URL form of a ServerAddress, dropping the repeated port older
-// clients append after it.
+// parseURLServerAddress parses the URL form of a ServerAddress. When the probed URL names a port of its
+// own, the joined port appended after it replaces that port.
 func parseURLServerAddress(address string) (*url.URL, error) {
 	if ind := strings.LastIndex(address, ":"); ind > 0 {
-		if u, err := url.Parse(address[:ind]); err == nil && u.Port() != "" && u.Port() == address[ind+1:] {
-			address = address[:ind]
+		joinedPort := address[ind+1:]
+		if u, err := url.Parse(address[:ind]); err == nil && u.Port() != "" {
+			if _, err := strconv.ParseUint(joinedPort, 10, 16); err == nil {
+				u.Host = net.JoinHostPort(u.Hostname(), joinedPort)
+				return u, nil
+			}
 		}
 	}
 	return url.Parse(address)
@@ -616,10 +620,10 @@ func (data ClientData) Validate() error {
 		return fmt.Errorf("SelfSignedID must be parseable as a valid UUID, but got %v", data.SelfSignedID)
 	}
 	if strings.Contains(data.ServerAddress, "://") {
-		// The server address for NetherNet connections has one of the following formats, the second being
-		// sent by 1.26.60 clients:
-		// https://<host>:<port>:<port>
-		// https://<host>:<port>
+		// The server address for NetherNet connections is the URL the client probed followed by the port it
+		// joined, so it has one of the following formats:
+		// https://<host>:<url port>:<joined port>
+		// https://<host>:<joined port>
 		u, err := parseURLServerAddress(data.ServerAddress)
 		if err != nil {
 			return fmt.Errorf("ServerAddress must be a URL, but got %v", data.ServerAddress)
