@@ -93,6 +93,10 @@ func (x *MapDecoration) Marshal(r IO) {
 	r.BEARGB(&x.Colour)
 }
 
+// MaxMapInfoRequestClientPixels is the largest ClientPixels count a MapInfoRequest may carry: a map
+// is at most 128x128 pixels, so the client never reports more than that many pixels it is missing.
+const MaxMapInfoRequestClientPixels = 128 * 128
+
 // PixelRequest is the request for the colour of a pixel in a MapInfoRequest packet.
 type PixelRequest struct {
 	Colour color.RGBA

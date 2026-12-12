@@ -22,5 +22,5 @@ func (*MapInfoRequest) ID() uint32 {
 
 func (pk *MapInfoRequest) Marshal(io protocol.IO) {
 	io.Varint64(&pk.MapID)
-	protocol.SliceUint32Length(io, &pk.ClientPixels)
+	protocol.SliceUint32LengthLimit(io, &pk.ClientPixels, protocol.MaxMapInfoRequestClientPixels)
 }
