@@ -201,3 +201,12 @@ func TestClientDataValidateServerAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestClientDataValidateAcceptsUnregisteredLanguageCode(t *testing.T) {
+	for _, code := range []string{"en_US", "cz_CZ"} {
+		data := ClientData{DeviceOS: 1, GameVersion: "1.26.70", LanguageCode: code, SkinID: "skin", ThirdPartyName: "Steve"}
+		if err := data.Validate(); err != nil {
+			t.Errorf("Validate() with LanguageCode %q = %v, want nil", code, err)
+		}
+	}
+}

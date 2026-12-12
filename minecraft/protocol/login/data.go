@@ -17,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
-	"golang.org/x/text/language"
 )
 
 // IdentityData contains identity data of the player logged in.
@@ -143,8 +142,9 @@ type ClientData struct {
 	ClientEditorConnectionIntent int
 	// ClientIsEditorCapable specifies if the client supports editor features.
 	ClientIsEditorCapable bool
-	// LanguageCode is the language code of the player. It looks like 'en_UK'. It follows the ISO language
-	// codes, but hyphens ('-') are replaced with underscores. ('_')
+	// LanguageCode is the language code of the player. It looks like 'en_UK': an ISO language code with
+	// hyphens ('-') replaced with underscores ('_'). It is not validated, and clients may send codes that
+	// are not registered ISO codes, such as 'cz_CZ'.
 	LanguageCode string
 	// PersonaSkin specifies if the skin was a persona skin, meaning that it was created through the in-game
 	// skin creator.
@@ -603,9 +603,6 @@ func (data ClientData) Validate() error {
 	}
 	if !checkVersion(data.GameVersion) {
 		return fmt.Errorf("GameVersion must only contain dots and numbers, but got %v", data.GameVersion)
-	}
-	if _, err := language.Parse(strings.Replace(data.LanguageCode, "_", "-", 1)); err != nil {
-		return fmt.Errorf("LanguageCode must be a valid BCP-47 ISO language code, but got %v", data.LanguageCode)
 	}
 	if _, err := uuid.Parse(data.PlatformOfflineID); err != nil && len(data.PlatformOfflineID) != 0 {
 		return fmt.Errorf("PlatformOfflineID must be parseable as a valid UUID or empty, but got %v", data.PlatformOfflineID)
