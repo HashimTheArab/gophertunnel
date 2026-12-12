@@ -17,7 +17,7 @@ import (
 func TestMapInfoRequest_FullMapRoundTrips(t *testing.T) {
 	t.Parallel()
 
-	pixels := make([]protocol.PixelRequest, protocol.MaxMapInfoRequestClientPixels)
+	pixels := make([]protocol.PixelRequest, 128*128)
 	for i := range pixels {
 		pixels[i] = protocol.PixelRequest{Colour: color.RGBA{R: byte(i), G: byte(i >> 8), B: 1, A: 255}, Index: uint16(i)}
 	}
@@ -45,7 +45,7 @@ func TestMapInfoRequest_RejectsOverMapSize(t *testing.T) {
 		t.Fatalf("write map id: %v", err)
 	}
 	count := make([]byte, 4)
-	binary.LittleEndian.PutUint32(count, protocol.MaxMapInfoRequestClientPixels+1)
+	binary.LittleEndian.PutUint32(count, 128*128+1)
 	buf.Write(count)
 
 	err := recoverMarshalError(func() {

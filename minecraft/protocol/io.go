@@ -110,9 +110,6 @@ func SliceUint32Length[T any, S ~*[]T, A PtrMarshaler[T]](r IO, x S) {
 	SliceOfLen[T, S, A](r, count, x)
 }
 
-// SliceUint32LengthLimit reads/writes a slice of T with a uint32 prefix, allowing up to max elements
-// instead of the default maxSliceLength. It is for the rare packet whose element count legitimately
-// exceeds maxSliceLength; max stays a hard per-packet cap on untrusted input.
 func SliceUint32LengthLimit[T any, S ~*[]T, A PtrMarshaler[T]](r IO, x S, max uint32) {
 	count := uint32(len(*x))
 	r.Uint32(&count)
@@ -147,8 +144,6 @@ func SliceOfLen[T any, S ~*[]T, A PtrMarshaler[T]](r IO, l uint32, x S) {
 	sliceOfLen[T, S, A](r, l, x, maxSliceLength)
 }
 
-// sliceOfLen reads/writes the elements of a slice of type T with length l, capping an untrusted
-// length at max before allocating.
 func sliceOfLen[T any, S ~*[]T, A PtrMarshaler[T]](r IO, l uint32, x S, max uint32) {
 	limit, ok := r.(sliceReader)
 	if ok {
