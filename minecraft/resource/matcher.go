@@ -1,0 +1,243 @@
+package resource
+
+import (
+	"bytes"
+	"compress/flate"
+	"encoding/binary"
+	"errors"
+	"io"
+	"path"
+	"slices"
+	"strings"
+)
+
+const (
+	// matcherHeadSize is how much of a chunk a ChunkMatcher holds until the chunk before it arrives.
+	matcherHeadSize = 32 << 10
+	// maxMatcherFile bounds one file a ChunkMatcher reads, compressed or not.
+	maxMatcherFile = 256 << 10
+	// maxMatcherName and maxMatcherExtra bound a file's name and extra header fields.
+	maxMatcherName, maxMatcherExtra = 1 << 10, 4 << 10
+	// matcherChunkCost is the most memory a chunk takes besides the bytes held for it.
+	matcherChunkCost = 96
+	// maxMatcherWork bounds the bytes a ChunkMatcher reads and inflates from the files at one depth, each
+	// counting as at least matcherFileWork.
+	maxMatcherWork, matcherFileWork = 32 << 20, 1 << 10
+	// maxMatcherRoots bounds the matches kept until the manifest is known.
+	maxMatcherRoots = 16
+
+	localHeaderSize = 30
+	descriptorFlag  = 1 << 3
+)
+
+var (
+	localHeader   = []byte("PK\x03\x04")
+	centralHeader = []byte("PK\x01\x02")
+	endRecord     = []byte("PK\x05\x06")
+
+	errUnfinished = errors.New("file continues in the next chunk")
+)
+
+// ChunkMatcher looks for a matching JSON file in one directory of a pack while the pack's chunks pass in
+// any order, such as through a proxy between a server and its client. It never holds the pack: it searches
+// each chunk for local file headers, and keeps only the edges that a file may cross.
+//
+// It can't read an archive whose local file headers are wrong, or a file that continues more than 32 KiB
+// into the next chunk.
+type ChunkMatcher struct {
+	dir   string
+	match func(data []byte) bool
+
+	chunks  []matcherChunk
+	missing uint32
+	held    int
+	// work is kept per depth of dir, so files in folders like models/entity can't use up what the pack's own
+	// dir needs. The last one covers everything deeper.
+	work [4]int
+
+	manifestDir       string
+	manifestDepth     int
+	manifestAmbiguous bool
+	ended             bool                // whether the archive's end record passed
+	roots             map[string]struct{} // lower-case parents of the directories with a match
+}
+
+type matcherChunk struct {
+	added bool
+	head  []byte // the chunk's start, until the chunk before it is added
+	tail  []byte // the unfinished end of the chunk before it, until this one is added
+}
+
+// NewChunkMatcher returns a ChunkMatcher for a pack of count chunks. It looks at the JSON files below dir, a
+// single directory name relative to the pack's manifest. Names match case-insensitively. match must not
+// retain its argument. It allocates memory for every chunk, so callers must bound the count a server claims.
+func NewChunkMatcher(dir string, count uint32, match func(data []byte) bool) *ChunkMatcher {
+	return &ChunkMatcher{
+		dir: dir, match: match, chunks: make([]matcherChunk, count), missing: count,
+		held: int(count) * matcherChunkCost, roots: map[string]struct{}{},
+	}
+}
+
+// Matched reports whether a file in the chunks added so far matched. ok is false if they hold no
+// complete pack: no manifest, several at the same depth, or no end of the archive. Both are final once
+// Missing returns 0.
+func (m *ChunkMatcher) Matched() (matched, ok bool) {
+	if m.manifestDepth == 0 || m.manifestAmbiguous || !m.ended {
+		return false, false
+	}
+	_, matched = m.roots[strings.ToLower(m.manifestDir)]
+	return matched, true
+}
+
+// Missing returns how many chunks haven't been added.
+func (m *ChunkMatcher) Missing() uint32 { return m.missing }
+
+// Held returns how many bytes of memory m holds.
+func (m *ChunkMatcher) Held() int { return m.held }
+
+// Add searches one chunk. It doesn't retain data, and ignores repeated chunks and ones past the count.
+func (m *ChunkMatcher) Add(index uint32, data []byte) {
+	if index >= uint32(len(m.chunks)) || m.chunks[index].added {
+		return
+	}
+	chunk := &m.chunks[index]
+	chunk.added = true
+	m.missing--
+
+	tail := m.search(data, len(data))
+	if index+1 < uint32(len(m.chunks)) {
+		if next := &m.chunks[index+1]; next.added {
+			m.search(append(bytes.Clone(tail), next.head...), len(tail))
+			m.held -= len(next.head)
+			next.head = nil
+		} else if len(tail) <= maxMatcherFile {
+			next.tail = bytes.Clone(tail)
+			m.held += len(tail)
+		}
+	}
+
+	head := data[:min(len(data), matcherHeadSize)]
+	if index > 0 && !m.chunks[index-1].added {
+		chunk.head = bytes.Clone(head)
+		m.held += len(head)
+	} else if len(chunk.tail) > 0 {
+		m.held -= len(chunk.tail)
+		m.search(append(chunk.tail, head...), len(chunk.tail))
+		chunk.tail = nil
+	}
+}
+
+// search reads the files whose header starts in data[:limit], and returns the part of data that may belong
+// to a file continuing after it.
+func (m *ChunkMatcher) search(data []byte, limit int) (tail []byte) {
+	m.ended = m.ended || bytes.Contains(data, endRecord)
+	for at := 0; ; at++ {
+		i := bytes.Index(data[at:], localHeader)
+		if i < 0 || at+i >= limit {
+			return data[max(len(data)-len(localHeader)+1, 0):]
+		}
+		at += i
+		if m.readFile(data[at:]) != nil {
+			return data[at:]
+		}
+	}
+}
+
+// readFile reads the file whose local header starts data. It fails only if the file doesn't end in data.
+func (m *ChunkMatcher) readFile(data []byte) error {
+	if len(data) < localHeaderSize {
+		return errUnfinished
+	}
+	le := binary.LittleEndian
+	nameEnd := localHeaderSize + int(le.Uint16(data[26:]))
+	start := nameEnd + int(le.Uint16(data[28:]))
+	// Other files' data may hold the signature by chance.
+	if nameEnd-localHeaderSize > maxMatcherName || start-nameEnd > maxMatcherExtra {
+		return nil
+	}
+	if len(data) < start {
+		return errUnfinished
+	}
+	name := path.Clean(resourceArchivePath(string(data[localHeaderSize:nameEnd])))
+	segments := pathSegments(name)
+	if path.Base(name) == "manifest.json" {
+		switch depth := len(segments); {
+		case m.manifestDepth == 0 || depth < m.manifestDepth:
+			m.manifestDir, m.manifestDepth, m.manifestAmbiguous = path.Dir(name), depth, false
+		case depth == m.manifestDepth && path.Dir(name) != m.manifestDir:
+			m.manifestAmbiguous = true
+		}
+	}
+	if !strings.EqualFold(path.Ext(name), ".json") || len(m.roots) == maxMatcherRoots {
+		return nil
+	}
+	dirs := segments[:len(segments)-1]
+	if m.manifestDepth > 0 {
+		// The pack's root is never deeper than a manifest.
+		dirs = dirs[:min(len(dirs), m.manifestDepth)]
+	}
+	depth := slices.IndexFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, m.dir) })
+	if depth < 0 {
+		return nil
+	}
+	work := &m.work[min(depth, len(m.work)-1)]
+	if *work >= maxMatcherWork {
+		return nil
+	}
+	content, err := readContent(data, start, work)
+	if err != nil || content == nil || !m.match(content) {
+		return err
+	}
+	// The pack's folder may have dir's name too, so each one may be below the root.
+	for i := depth; i < len(dirs) && len(m.roots) < maxMatcherRoots; i++ {
+		if strings.EqualFold(dirs[i], m.dir) {
+			m.roots[strings.ToLower(path.Join(".", strings.Join(dirs[:i], "/")))] = struct{}{}
+		}
+	}
+	return nil
+}
+
+// readContent returns the content, starting at start, of the file whose local header starts data, or nil if
+// it can't be read. It adds what it read to work.
+func readContent(data []byte, start int, work *int) ([]byte, error) {
+	le := binary.LittleEndian
+	content := data[start:]
+	*work += matcherFileWork
+	switch method, size := le.Uint16(data[8:]), int64(le.Uint32(data[18:])); {
+	case method == 8:
+		// Deflated data marks its own end, so it needs no size.
+		compressed := bytes.NewReader(content[:min(len(content), maxMatcherFile)])
+		inflated, err := io.ReadAll(io.LimitReader(flate.NewReader(compressed), maxMatcherFile+1))
+		*work += len(inflated) + int(compressed.Size()) - compressed.Len()
+		switch {
+		case errors.Is(err, io.ErrUnexpectedEOF) && len(content) < maxMatcherFile:
+			return nil, errUnfinished
+		case err != nil || len(inflated) > maxMatcherFile:
+			return nil, nil
+		}
+		return inflated, nil
+	case method != 0 || size > maxMatcherFile:
+		return nil, nil
+	case le.Uint16(data[6:])&descriptorFlag == 0 || size > 0:
+		if int64(len(content)) < size {
+			return nil, errUnfinished
+		}
+		*work += int(size)
+		return content[:size], nil
+	}
+	// The size follows the data, in a descriptor with or without a signature, before the next header.
+	for at := 12; at+len(localHeader) <= len(content) && at <= maxMatcherFile; at++ {
+		*work++
+		if next := content[at : at+len(localHeader)]; !bytes.Equal(next, localHeader) && !bytes.Equal(next, centralHeader) {
+			continue
+		}
+		switch size := int64(le.Uint32(content[at-8:])); size {
+		case int64(at) - 12, int64(at) - 16:
+			return content[:size], nil
+		}
+	}
+	if len(content) > maxMatcherFile {
+		return nil, nil
+	}
+	return nil, errUnfinished
+}
