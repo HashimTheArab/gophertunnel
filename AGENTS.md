@@ -37,7 +37,8 @@ Related: entity metadata keys whose values are actor unique IDs must be added to
 `entityMetadataActorIDKeys` in `minecraft/protocol/translate_io.go` (applied through
 `protocol.TranslateEntityMetadataIDs`) — there is no naming pattern a discovery test can
 match, so this manual list is the only gate. New IO implementations must forward
-`SliceLength` (see `sliceReader`) or slice decoding breaks behind them.
+`SliceLength` (see `sliceReader`) and `Exhausted`, or slice decoding and optional trailing
+fields break behind them.
 
 ## The coverage tests are the enforcement — keep them strict
 

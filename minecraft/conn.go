@@ -83,6 +83,10 @@ var exemptedPacks = []exemptedResourcePack{
 		uuid:    "0fba4063-dba1-4281-9b89-ff9390653530",
 		version: "1.0.0",
 	},
+	{
+		uuid:    "44244b83-63dd-44f1-8371-f3afdec4807f",
+		version: "0.0.1",
+	},
 }
 
 var disconnectReasons = map[int32]string{
@@ -228,6 +232,15 @@ var disconnectReasons = map[int32]string{
 	packet.DisconnectReasonMissingStructureData:                          "Some structure data is missing.",
 	packet.DisconnectReasonUnsupportedTransport:                          "This server uses a connection type your game doesn't support.",
 	packet.DisconnectReasonSubClientLoginNotBound:                        "The extra player could not be linked to this game.",
+	packet.DisconnectReasonSessionRuntimeError:                           "The game session ran into an error.",
+	packet.DisconnectReasonSessionInvalidResponse:                        "The game session returned an invalid response.",
+	packet.DisconnectReasonSessionNetworkError:                           "A network error ended the game session.",
+	packet.DisconnectReasonSessionServiceError:                           "The session service ran into an error.",
+	packet.DisconnectReasonSessionServiceUnavailable:                     "The session service is unavailable right now.",
+	packet.DisconnectReasonSessionThrottled:                              "Too many session requests were sent. Try again soon.",
+	packet.DisconnectReasonSessionRequestRejected:                        "The game session request was rejected.",
+	packet.DisconnectReasonSessionUnknownError:                           "An unknown session error occurred.",
+	packet.DisconnectReasonBrokenData:                                    "The game received broken data from the server.",
 }
 
 // Handoff names where a Conn's automatic packet handling ends and the caller takes over the connection.
@@ -335,8 +348,11 @@ type Conn struct {
 	// encMu serializes encoder state changes and batch submissions (enc.Encode).
 	// Lock order (when both are needed): encMu → sendMu.
 	encMu sync.Mutex
-	// delayMu serializes PacketHold delay changes. Lock order: delayMu → sendMu.
-	delayMu           sync.Mutex
+	// delayMu serializes PacketHold delay changes. Lock order: delayMu → encMu → sendMu.
+	delayMu sync.Mutex
+	// delayNext is a delay a PacketHold turned on, which the next flush starts after submitting its batch.
+	// Guarded by encMu.
+	delayNext         time.Duration
 	writeObserver     WriteObserver
 	queueObserver     QueueObserver
 	bufferedObservers []packetCompletion
@@ -1189,8 +1205,9 @@ func (conn *Conn) Read(b []byte) (n int, err error) {
 }
 
 // Flush submits the currently buffered packets to the batch encoder. Encoded batches still wait for any
-// PacketHold delay before reaching the transport; Flush does not bypass that delay. It returns
-// any earlier send failure, even when no packets are buffered.
+// PacketHold delay before reaching the transport; Flush does not bypass that delay. A delay turned on since
+// the last Flush starts once this batch is submitted. It returns any earlier send failure, even when no
+// packets are buffered.
 func (conn *Conn) Flush() error {
 	if conn.ctx == nil {
 		return net.ErrClosed
@@ -1206,9 +1223,22 @@ func (conn *Conn) Flush() error {
 	return conn.flushLocked()
 }
 
-// flushLocked detaches and encodes the pending batch, then retains its slice for reuse. The caller holds
-// encMu; sendMu is released during encoding so buffered writers can keep appending.
+// flushLocked submits the pending batch, then starts a delay turned on since the last flush. The caller
+// holds encMu.
 func (conn *Conn) flushLocked() error {
+	err := conn.submitBufferedLocked()
+	if next := conn.delayNext; next > 0 {
+		conn.delayNext = 0
+		if setErr := conn.delay.set(next); err == nil {
+			err = conn.handleEncodeError(setErr, "flush")
+		}
+	}
+	return err
+}
+
+// submitBufferedLocked detaches and encodes the pending batch, then retains its slice for reuse. The caller
+// holds encMu; sendMu is released during encoding so buffered writers can keep appending.
+func (conn *Conn) submitBufferedLocked() error {
 	conn.sendMu.Lock()
 	if len(conn.bufferedSend) == 0 {
 		conn.sendMu.Unlock()
@@ -1542,16 +1572,16 @@ func (conn *Conn) forward(pkData *packetData) error {
 	return nil
 }
 
-// relayStartupPacket records what the Conn needs from a relayed StartGame, DimensionData or ItemRegistry to
-// decode later packets, and reports whether it deferred a packet that arrived before StartGame. Every other
-// relayed packet is left to the logged-in delivery, so it keeps its ordering.
+// relayStartupPacket records what the Conn needs from a relayed StartGame, DimensionData, VoxelShapes or
+// ItemRegistry to decode later packets, and reports whether it deferred a packet that arrived before
+// StartGame. Every other relayed packet is left to the logged-in delivery, so it keeps its ordering.
 func (conn *Conn) relayStartupPacket(pkData *packetData) (bool, error) {
 	id := pkData.h.PacketID
-	if !conn.loggedIn && id != packet.IDStartGame && id != packet.IDDimensionData {
+	if !conn.loggedIn && id != packet.IDStartGame && id != packet.IDDimensionData && id != packet.IDVoxelShapes {
 		return false, nil
 	}
 	switch id {
-	case packet.IDStartGame, packet.IDDimensionData, packet.IDItemRegistry:
+	case packet.IDStartGame, packet.IDDimensionData, packet.IDVoxelShapes, packet.IDItemRegistry:
 		pks, err := pkData.probe(conn)
 		if err != nil {
 			return true, err
@@ -1563,6 +1593,8 @@ func (conn *Conn) relayStartupPacket(pkData *packetData) (bool, error) {
 				conn.loggedIn, conn.handedOff = true, true
 			case *packet.DimensionData:
 				_ = conn.handleDimensionData(pk)
+			case *packet.VoxelShapes:
+				_ = conn.handleVoxelShapes(pk)
 			case *packet.ItemRegistry:
 				conn.observeItems(pk.Items)
 			}
@@ -1571,18 +1603,21 @@ func (conn *Conn) relayStartupPacket(pkData *packetData) (bool, error) {
 	if conn.loggedIn {
 		return false, nil
 	}
-	// Keep early DimensionData beside other deferred login packets in receive order.
+	// Keep early DimensionData and VoxelShapes beside other deferred login packets in receive order.
 	conn.deferPacket(pkData)
 	return true, nil
 }
 
-// observeStartGame records the world settings while preserving dimension definitions received earlier.
+// observeStartGame records the world settings while preserving dimension definitions and voxel shapes
+// received earlier.
 func (conn *Conn) observeStartGame(pk *packet.StartGame) {
 	conn.gameDataMu.Lock()
 	defer conn.gameDataMu.Unlock()
 	dimensions := conn.gameData.Dimensions
+	voxelShapes := conn.gameData.VoxelShapes
 	conn.gameData = GameDataFromStartGame(pk)
 	conn.gameData.Dimensions = dimensions
+	conn.gameData.VoxelShapes = voxelShapes
 }
 
 // observeItems records the item table used to decode shield item stacks.
@@ -1796,6 +1831,8 @@ func (conn *Conn) handlePacket(pk packet.Packet) error {
 		return conn.handleChunkRadiusUpdated(pk)
 	case *packet.DimensionData:
 		return conn.handleDimensionData(pk)
+	case *packet.VoxelShapes:
+		return conn.handleVoxelShapes(pk)
 	}
 	return nil
 }
@@ -1848,6 +1885,7 @@ func (conn *Conn) handleRequestNetworkSettings(pk *packet.RequestNetworkSettings
 	if err := conn.WritePacket(&packet.NetworkSettings{
 		CompressionThreshold: uint16(conn.compressionThreshold),
 		CompressionAlgorithm: conn.compression.EncodeCompression(),
+		SCTPRecoveryProfile:  packet.SCTPRecoveryProfileFast,
 	}); err != nil {
 		return fmt.Errorf("send NetworkSettings: %w", err)
 	}
@@ -2404,7 +2442,7 @@ func (conn *Conn) handleResourcePackStack(pk *packet.ResourcePackStack) error {
 	snapshot := newResourcePackStackSnapshot(pk, conn.resourcePacks)
 	conn.resourcePackStack = &snapshot
 	conn.packMu.Unlock()
-	conn.expect(packet.IDDimensionData, packet.IDStartGame)
+	conn.expect(packet.IDDimensionData, packet.IDVoxelShapes, packet.IDStartGame)
 	_ = conn.WritePacket(&packet.ResourcePackClientResponse{Response: packet.PackResponseCompleted})
 	return nil
 }
@@ -2484,7 +2522,11 @@ func (conn *Conn) startGame() error {
 	}); err != nil {
 		return err
 	}
-	if err := conn.WritePacket(&packet.VoxelShapes{}); err != nil {
+	if err := conn.WritePacket(&packet.VoxelShapes{
+		Shapes:           data.VoxelShapes.Shapes,
+		NameMap:          data.VoxelShapes.NameMap,
+		CustomShapeCount: data.VoxelShapes.CustomShapeCount,
+	}); err != nil {
 		return err
 	}
 	pk := StartGameFromGameData(data)
@@ -2735,6 +2777,17 @@ var hiveRegex = regexp.MustCompile(`(?i)^([a-z]+://)?([^/:]+\.)?(hivebedrock\.ne
 // requestedChunkRadius is the chunk radius a client connection asks the server for after StartGame.
 const requestedChunkRadius = 16
 
+func (conn *Conn) handleVoxelShapes(pk *packet.VoxelShapes) error {
+	conn.gameDataMu.Lock()
+	conn.gameData.VoxelShapes = protocol.VoxelShapes{
+		Shapes:           pk.Shapes,
+		NameMap:          pk.NameMap,
+		CustomShapeCount: pk.CustomShapeCount,
+	}
+	conn.gameDataMu.Unlock()
+	return nil
+}
+
 // handleStartGame handles an incoming StartGame packet. It is the signal that the player has been added to a
 // world, and it obtains most of its dedicated properties.
 func (conn *Conn) handleStartGame(pk *packet.StartGame) error {
@@ -2767,6 +2820,7 @@ func StartGameFromGameData(data GameData) *packet.StartGame {
 		EntityRuntimeID:              data.EntityRuntimeID,
 		PlayerGameMode:               data.PlayerGameMode,
 		BaseGameVersion:              data.BaseGameVersion,
+		LevelID:                      data.LevelID,
 		PlayerPosition:               data.PlayerPosition,
 		Pitch:                        data.Pitch,
 		Yaw:                          data.Yaw,
@@ -2798,10 +2852,17 @@ func StartGameFromGameData(data GameData) *packet.StartGame {
 		UseBlockNetworkIDHashes:      data.UseBlockNetworkIDHashes,
 		PropertyData:                 data.PropertyData,
 		MultiPlayerCorrelationID:     data.MultiPlayerCorrelationID,
+		ServerJoinInformation: protocol.Option(protocol.ServerJoinInformation{
+			ManagedChatJoinInfo: protocol.Option(protocol.ManagedChatJoinInfo{
+				Enabled: data.ManagedChatEnabled,
+			}),
+		}),
 	}
 }
 
 func GameDataFromStartGame(pk *packet.StartGame) GameData {
+	joinInfo, hasJoinInfo := pk.ServerJoinInformation.Value()
+	managedChat, hasManagedChat := joinInfo.ManagedChatJoinInfo.Value()
 	return GameData{
 		Difficulty:                   pk.Difficulty,
 		WorldName:                    pk.WorldName,
@@ -2810,6 +2871,7 @@ func GameDataFromStartGame(pk *packet.StartGame) GameData {
 		EntityRuntimeID:              pk.EntityRuntimeID,
 		PlayerGameMode:               pk.PlayerGameMode,
 		BaseGameVersion:              pk.BaseGameVersion,
+		LevelID:                      pk.LevelID,
 		PlayerPosition:               pk.PlayerPosition,
 		Pitch:                        pk.Pitch,
 		Yaw:                          pk.Yaw,
@@ -2841,6 +2903,7 @@ func GameDataFromStartGame(pk *packet.StartGame) GameData {
 		UseBlockNetworkIDHashes:      pk.UseBlockNetworkIDHashes,
 		PropertyData:                 pk.PropertyData,
 		MultiPlayerCorrelationID:     pk.MultiPlayerCorrelationID,
+		ManagedChatEnabled:           hasJoinInfo && hasManagedChat && managedChat.Enabled,
 	}
 }
 

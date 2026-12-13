@@ -23,13 +23,14 @@ type Tracker struct {
 	actors     map[int64]struct{}
 	// players maps list entries to entity unique IDs, for AddPlayer packets
 	// whose ability data carries none.
-	players           map[uuid.UUID]int64
-	bossBars          map[int64]struct{}
-	effects           map[int32]struct{}
-	volumes           map[uint32]int32
-	containerOpen     bool
-	containerWindowID byte
-	containerType     byte
+	players                   map[uuid.UUID]int64
+	bossBars                  map[int64]struct{}
+	effects                   map[int32]struct{}
+	containerOpen             bool
+	containerWindowID         byte
+	containerType             byte
+	virtualContainerOpen      bool
+	virtualContainerSessionID uint64
 	// selfUUID is the player's own list entry, recognized by unique ID; the
 	// entry and this field survive ClearPackets.
 	selfUUID uuid.UUID
@@ -43,7 +44,6 @@ func NewTracker() *Tracker {
 		players:    make(map[uuid.UUID]int64),
 		bossBars:   make(map[int64]struct{}),
 		effects:    make(map[int32]struct{}),
-		volumes:    make(map[uint32]int32),
 	}
 }
 
@@ -54,8 +54,8 @@ func Tracked(pk packet.Packet) bool {
 	case *packet.SetDisplayObjective, *packet.RemoveObjective,
 		*packet.AddActor, *packet.AddItemActor, *packet.AddPainting, *packet.AddPlayer, *packet.RemoveActor,
 		*packet.PlayerList, *packet.BossEvent, *packet.MobEffect,
-		*packet.AddVolumeEntity, *packet.RemoveVolumeEntity,
-		*packet.ContainerOpen, *packet.ContainerClose:
+		*packet.ContainerOpen, *packet.ContainerClose,
+		*packet.VirtualContainerOpen, *packet.VirtualContainerClose:
 		return true
 	default:
 		return false
@@ -117,23 +117,27 @@ func (t *Tracker) Observe(pk packet.Packet, self Self) {
 		} else {
 			t.effects[pk.EffectType] = struct{}{}
 		}
-	case *packet.AddVolumeEntity:
-		t.volumes[pk.EntityRuntimeID] = pk.Dimension
-	case *packet.RemoveVolumeEntity:
-		delete(t.volumes, pk.EntityRuntimeID)
 	case *packet.ContainerOpen:
 		t.containerOpen = true
 		t.containerWindowID, t.containerType = pk.WindowID, pk.ContainerType
 	case *packet.ContainerClose:
 		t.closeContainer(pk.WindowID)
+	case *packet.VirtualContainerOpen:
+		t.virtualContainerOpen = true
+		t.virtualContainerSessionID = pk.SessionID
+	case *packet.VirtualContainerClose:
+		t.closeVirtualContainer(pk.SessionID)
 	}
 }
 
 // ObserveClient records client-authored state changes: a client closing the
-// open container on its own.
+// open container or virtual container on its own.
 func (t *Tracker) ObserveClient(pk packet.Packet) {
-	if closed, ok := pk.(*packet.ContainerClose); ok {
+	switch closed := pk.(type) {
+	case *packet.ContainerClose:
 		t.closeContainer(closed.WindowID)
+	case *packet.VirtualContainerClose:
+		t.closeVirtualContainer(closed.SessionID)
 	}
 }
 
@@ -143,13 +147,19 @@ func (t *Tracker) closeContainer(windowID byte) {
 	}
 }
 
+func (t *Tracker) closeVirtualContainer(sessionID uint64) {
+	if t.virtualContainerOpen && t.virtualContainerSessionID == sessionID {
+		t.virtualContainerOpen = false
+	}
+}
+
 // ClearPackets returns packets taking every piece of tracked state off the
 // client, plus what no packet announces: titles, an open form, the inventory.
 // The player's own entity and list entry are retained; the Tracker resets.
 func (t *Tracker) ClearPackets(self Self) []packet.Packet {
 	packets := make(
 		[]packet.Packet, 0,
-		len(t.objectives)+len(t.actors)+len(t.bossBars)+len(t.effects)+len(t.volumes)+8,
+		len(t.objectives)+len(t.actors)+len(t.bossBars)+len(t.effects)+9,
 	)
 	for name := range t.objectives {
 		packets = append(packets, &packet.RemoveObjective{ObjectiveName: name})
@@ -182,14 +192,18 @@ func (t *Tracker) ClearPackets(self Self) []packet.Packet {
 			Operation:       packet.MobEffectRemove,
 		})
 	}
-	for id, dimension := range t.volumes {
-		packets = append(packets, &packet.RemoveVolumeEntity{EntityRuntimeID: id, Dimension: dimension})
-	}
 	if t.containerOpen {
 		packets = append(packets, &packet.ContainerClose{
 			WindowID:      t.containerWindowID,
 			ContainerType: t.containerType,
 			ServerSide:    true,
+		})
+	}
+	if t.virtualContainerOpen {
+		packets = append(packets, &packet.VirtualContainerClose{
+			SessionID: t.virtualContainerSessionID,
+			Kind:      packet.VirtualContainerCloseKindRequest,
+			Cause:     packet.VirtualContainerCloseCauseServerRequested,
 		})
 	}
 	packets = append(packets,
@@ -210,8 +224,8 @@ func (t *Tracker) ClearPackets(self Self) []packet.Packet {
 	}
 	t.bossBars = make(map[int64]struct{})
 	t.effects = make(map[int32]struct{})
-	t.volumes = make(map[uint32]int32)
 	t.containerOpen = false
+	t.virtualContainerOpen = false
 	return packets
 }
 

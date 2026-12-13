@@ -102,9 +102,9 @@ func (snapshot ResourcePackStackSnapshot) ExperimentsPreviouslyToggled() bool {
 	return snapshot.stack.ExperimentsPreviouslyToggled
 }
 
-// IncludeEditorPacks reports whether the server requested vanilla editor packs in the stack.
-func (snapshot ResourcePackStackSnapshot) IncludeEditorPacks() bool {
-	return snapshot.stack.IncludeEditorPacks
+// EditorPackTypes reports the bitset of built-in editor packs requested by the server.
+func (snapshot ResourcePackStackSnapshot) EditorPackTypes() uint8 {
+	return snapshot.stack.EditorPackTypes
 }
 
 // IsBuiltinResourcePack reports whether the client ships the pack, so a ResourcePackStack may select it

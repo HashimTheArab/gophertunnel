@@ -100,6 +100,11 @@ func (r *translationReader) SliceLength(value uint32, max uint32) {
 	}
 }
 
+func (r *translationReader) Exhausted() bool {
+	payload, ok := r.IO.(interface{ Exhausted() bool })
+	return ok && payload.Exhausted()
+}
+
 // translationWriter encodes a translated copy of each actor ID through the wrapped IO.
 type translationWriter struct {
 	IO

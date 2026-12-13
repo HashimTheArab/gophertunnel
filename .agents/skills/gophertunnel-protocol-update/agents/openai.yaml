@@ -1,0 +1,7 @@
+interface:
+  display_name: "Gophertunnel Protocol Update"
+  short_description: "Update gophertunnel Bedrock protocols via protocolgen"
+  default_prompt: "Use $gophertunnel-protocol-update to update or debug gophertunnel for a Minecraft Bedrock protocol version via protocolgen reconciliation, AST/differential wire verification, and live validation."
+
+policy:
+  allow_implicit_invocation: true

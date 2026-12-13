@@ -24,9 +24,13 @@ func setPacketHold(conn *Conn, sel PacketSelector, limit int) error {
 	return conn.Flush()
 }
 
-// setSendDelay sets the Conn's delaying hold to delay everything it sends by d.
+// setSendDelay sets the Conn's delaying hold to delay everything it sends by d, starting it with a Flush as
+// the owner of the batch boundary would.
 func setSendDelay(conn *Conn, d time.Duration) error {
-	return testHold(conn, &conn.holds.delayed).SetDelay(d)
+	if err := testHold(conn, &conn.holds.delayed).SetDelay(d); err != nil {
+		return err
+	}
+	return conn.Flush()
 }
 
 // mustFlush flushes conn, as the owner of its batch boundary does after a hold lets go of packets.

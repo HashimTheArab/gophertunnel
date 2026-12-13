@@ -10,8 +10,8 @@ import (
 // both StartGameFromGameData and GameDataFromStartGame, so the pair cannot drift apart.
 func TestStartGameGameDataRoundTrip(t *testing.T) {
 	// These arrive outside StartGame and are deliberately not part of the mapping:
-	// Items (ItemRegistry), Dimensions (DimensionData), ChunkRadius (ChunkRadiusUpdated).
-	outsideStartGame := map[string]bool{"Items": true, "Dimensions": true, "ChunkRadius": true}
+	// Items (ItemRegistry), Dimensions (DimensionData), VoxelShapes (VoxelShapes), ChunkRadius (ChunkRadiusUpdated).
+	outsideStartGame := map[string]bool{"Items": true, "Dimensions": true, "VoxelShapes": true, "ChunkRadius": true}
 
 	var data GameData
 	value := reflect.ValueOf(&data).Elem()

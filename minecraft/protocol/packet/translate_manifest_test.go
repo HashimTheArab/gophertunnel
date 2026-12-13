@@ -74,6 +74,14 @@ var idFieldFixtures = map[string]func() (Packet, func() int64){
 		pk := &Event{EntityRuntimeID: idSentinel, Event: &protocol.AchievementAwardedEvent{}}
 		return pk, func() int64 { return pk.EntityRuntimeID }
 	},
+	"PlaySound.AttachOptions.EntityRuntimeID": func() (Packet, func() int64) {
+		pk := &PlaySound{AttachOptions: protocol.Option(protocol.SoundAttachOptions{EntityRuntimeID: idSentinel})}
+		return pk, func() int64 { opts, _ := pk.AttachOptions.Value(); return int64(opts.EntityRuntimeID) }
+	},
+	"ClientboundPlayAudioContent.Sound.AttachOptions.EntityRuntimeID": func() (Packet, func() int64) {
+		pk := &ClientboundPlayAudioContent{Sound: PlaySound{AttachOptions: protocol.Option(protocol.SoundAttachOptions{EntityRuntimeID: idSentinel})}}
+		return pk, func() int64 { opts, _ := pk.Sound.AttachOptions.Value(); return int64(opts.EntityRuntimeID) }
+	},
 }
 
 // TestTranslateEntityIDsManifestRewrites proves that every field in translatedIDFields is
