@@ -418,3 +418,55 @@ func TestChunkMatcherSizeLargeCount(t *testing.T) {
 		t.Fatalf("size = %d, want %d", got, want)
 	}
 }
+
+func TestChunkMatcher_SplitManifestIdentity(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		data := zipArchive(zipFile{"pack/manifest.json", testManifest, stored, inDescriptor}, zipFile{"pack/entity/a.json", "hit", stored, inHeader})
+		for _, cut := range []int{1, localHeaderSize + len("pack/manifest.json") + 6} {
+			chunks := [][]byte{data[:cut], data[cut:]}
+			for _, first := range []uint32{0, 1} {
+				m := NewChunkMatcher("entity", 2, func(b []byte) bool { return string(b) == "hit" })
+				m.TrackIdentity()
+				m.Add(first, chunks[first])
+				if _, _, ok := m.Identity(); ok {
+					t.Fatal("identified unfinished pack")
+				}
+				m.Add(1-first, chunks[1-first])
+				id, version, ok := m.Identity()
+				if !ok || id.String() != "0b5b8f8e-5c5e-4c43-8f3e-0d2f6f5a1b01" || version != "1.0.0" {
+					t.Fatalf("stored=%v cut=%d first=%d: got %v %q %v", stored, cut, first, id, version, ok)
+				}
+				if hit, ok := m.Matched(); !ok || !hit {
+					t.Fatal("lost entity match")
+				}
+			}
+		}
+	}
+}
+
+func TestChunkMatcher_RootIdentity(t *testing.T) {
+	root := zipFile{"manifest.json", strings.ReplaceAll(testManifest, "[1, 0, 0]", `"2.0"`), true, inHeader}
+	nested := zipFile{"pack/manifest.json", testManifest, true, inHeader}
+	for _, tc := range []struct {
+		name  string
+		files []zipFile
+		want  string
+	}{
+		{"shallower last", []zipFile{nested, root}, "2.0.0"},
+		{"shallower first", []zipFile{root, nested}, "2.0.0"},
+		{"duplicate", []zipFile{root, root}, ""},
+		{"two roots", []zipFile{nested, {"other/manifest.json", testManifest, true, inHeader}}, ""},
+		{"missing version", []zipFile{nested, {"manifest.json", `{"header":{"uuid":"0b5b8f8e-5c5e-4c43-8f3e-0d2f6f5a1b01"}}`, true, inHeader}}, ""},
+		{"oversize", []zipFile{nested, {"manifest.json", testManifest + strings.Repeat(" ", maxMatcherFile), true, inHeader}}, ""},
+		{"invalid", []zipFile{nested, {"manifest.json", "{", false, inHeader}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewChunkMatcher("entity", 1, nil)
+			m.TrackIdentity()
+			m.Add(0, zipArchive(tc.files...))
+			if _, version, ok := m.Identity(); ok != (tc.want != "") || version != tc.want {
+				t.Fatalf("got %q, %v", version, ok)
+			}
+		})
+	}
+}

@@ -15,6 +15,10 @@ func CanonicalVersion(version string) string {
 	if !ok {
 		return version
 	}
+	return versionString(v)
+}
+
+func versionString(v Version) string {
 	return strconv.Itoa(v[0]) + "." + strconv.Itoa(v[1]) + "." + strconv.Itoa(v[2])
 }
 

@@ -14,7 +14,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/df-mc/jsonc"
@@ -237,7 +236,7 @@ func (pack *Pack) Description() string {
 // Version returns the string version of the resource pack. It is guaranteed to have 3 digits in it, joined
 // by a dot.
 func (pack *Pack) Version() string {
-	return strconv.Itoa(pack.manifest.Header.Version[0]) + "." + strconv.Itoa(pack.manifest.Header.Version[1]) + "." + strconv.Itoa(pack.manifest.Header.Version[2])
+	return versionString(pack.manifest.Header.Version)
 }
 
 // Modules returns all modules that the resource pack exists out of. Resource packs usually have only one
