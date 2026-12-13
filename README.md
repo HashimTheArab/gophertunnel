@@ -11,6 +11,9 @@ gophertunnel is composed of several packages that may be of use for creating Min
 As of version v1.47.5, Gophertunnel requires at least Go 1.24.
 A brief overview of all packages may be found [here](https://pkg.go.dev/mod/github.com/sandertv/gophertunnel?tab=packages).
 
+When using this fork, copy the `replace` directives from its [go.mod](go.mod) into your main module.
+Go ignores replacements in dependencies, and this fork uses NetherNet APIs that upstream does not provide.
+
 ## Examples
 Examples on how to dial a connection or start a server can be found in the [minecraft package](https://github.com/Sandertv/gophertunnel/tree/master/minecraft).
 Additionally, a MITM proxy is implemented in the [main.go file](https://github.com/Sandertv/gophertunnel/blob/master/main.go).
