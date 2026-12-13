@@ -60,10 +60,8 @@ type ChunkMatcher struct {
 	// dir needs. The last one covers everything deeper.
 	work [4]int
 
-	track             bool   // decode the root manifest's identity
 	headers           uint64 // complete local signatures within individual chunks
-	id                uuid.UUID
-	version           string // empty until the root manifest decodes
+	identity          *manifestIdentity
 	manifestDir       string
 	manifestDepth     int
 	manifestAmbiguous bool
@@ -71,20 +69,27 @@ type ChunkMatcher struct {
 	roots             map[string]struct{} // lower-case parents of the directories with a match
 }
 
+type manifestIdentity struct {
+	chunk   *matcherChunk
+	offset  int
+	id      uuid.UUID
+	version string
+}
+
 // TrackIdentity enables manifest decoding for transfers identified by UUID alone. Call it before Add.
-func (m *ChunkMatcher) TrackIdentity() { m.track = true }
+func (m *ChunkMatcher) TrackIdentity() { m.identity = &manifestIdentity{} }
 
 // Identity returns the root manifest's UUID and version after all chunks arrive with tracking enabled.
 // Extra local headers, including those inside a stored ZIP, leave the identity unresolved.
 func (m *ChunkMatcher) Identity() (uuid.UUID, string, bool) {
-	if !m.track || m.missing != 0 || m.manifestAmbiguous || m.id == uuid.Nil {
+	if m.identity == nil || m.missing != 0 || m.manifestAmbiguous || m.identity.id == uuid.Nil {
 		return uuid.Nil, "", false
 	}
 	end := m.endRecord()
 	if end == nil || m.localHeaders() != uint64(end.entries) {
 		return uuid.Nil, "", false
 	}
-	return m.id, m.version, true
+	return m.identity.id, m.identity.version, true
 }
 
 // Count split signatures in archive order, independently of which files the matcher could read.
@@ -166,7 +171,7 @@ func (m *ChunkMatcher) Add(index uint32, data []byte) {
 	chunk := &m.chunks[index]
 	chunk.added = true
 	chunk.size = len(data)
-	if m.track {
+	if m.identity != nil {
 		m.headers += uint64(bytes.Count(data, localHeader))
 		copy(chunk.first[:], data)
 		copy(chunk.last[:], data[max(0, len(data)-3):])
@@ -247,14 +252,14 @@ func (m *ChunkMatcher) search(chunk *matcherChunk, data []byte, limit int) (tail
 			return nil
 		}
 		at += i
-		if m.readFile(data[at:]) != nil {
+		if m.readFile(data[at:], chunk, chunk.size-limit+at) != nil {
 			return data[at:]
 		}
 	}
 }
 
 // readFile reads the file whose local header starts data. It fails only if the file doesn't end in data.
-func (m *ChunkMatcher) readFile(data []byte) error {
+func (m *ChunkMatcher) readFile(data []byte, chunk *matcherChunk, offset int) error {
 	if len(data) < localHeaderSize {
 		return errUnfinished
 	}
@@ -272,17 +277,23 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 	name := path.Clean(stored)
 	segments := pathSegments(name)
 	if path.Base(name) == "manifest.json" {
-		depth := len(segments)
+		depth, identity := len(segments), m.identity
 		switch {
 		case m.manifestDepth == 0 || depth < m.manifestDepth:
 			m.manifestDir, m.manifestDepth, m.manifestAmbiguous = path.Dir(name), depth, false
-			m.id, m.version = uuid.Nil, ""
-		case depth == m.manifestDepth && path.Dir(name) != m.manifestDir:
-			m.manifestAmbiguous = true
+			if identity != nil {
+				*identity = manifestIdentity{chunk: chunk, offset: offset}
+			}
+		case depth == m.manifestDepth:
+			// A split header is visited again when its successor arrives.
+			if path.Dir(name) != m.manifestDir || identity != nil && (identity.chunk != chunk || identity.offset != offset) {
+				m.manifestAmbiguous = true
+			}
 		}
 		// ReadBytes ranks names as stored, so an unclean root name leaves the identity unresolved.
-		if m.track && depth == m.manifestDepth && !m.manifestAmbiguous && name == stored {
-			if err := m.readIdentity(data, nameEnd, start, &m.work[min(depth-1, len(m.work)-1)]); err != nil {
+		if identity != nil && depth == m.manifestDepth && !m.manifestAmbiguous && name == stored {
+			work := &m.work[min(depth-1, len(m.work)-1)]
+			if err := identity.read(data, nameEnd, start, work); err != nil {
 				return err
 			}
 		}
@@ -321,8 +332,7 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 	return nil
 }
 
-// A split file is only read again after it was unfinished, so a second decode is a duplicate manifest.
-func (m *ChunkMatcher) readIdentity(data []byte, nameEnd, start int, work *int) error {
+func (identity *manifestIdentity) read(data []byte, nameEnd, start int, work *int) error {
 	if *work >= maxMatcherWork {
 		return nil
 	}
@@ -337,8 +347,7 @@ func (m *ChunkMatcher) readIdentity(data []byte, nameEnd, start int, work *int) 
 		}
 	}
 	if jsonc.UnmarshalLenient(content, &manifest) == nil && manifest.Header.Version != nil {
-		m.manifestAmbiguous = m.version != ""
-		m.id, m.version = manifest.Header.UUID, versionString(*manifest.Header.Version)
+		identity.id, identity.version = manifest.Header.UUID, versionString(*manifest.Header.Version)
 	}
 	return nil
 }
