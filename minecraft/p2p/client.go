@@ -63,7 +63,7 @@ func (c *Client) Worlds(ctx context.Context) ([]World, error) {
 			)
 			continue
 		}
-		world.client, world.handleID = c, activity.ID
+		world.client, world.handleID, world.ownerXUID = c, activity.ID, activity.OwnerXUID
 		worlds = append(worlds, world)
 	}
 	return worlds, nil
