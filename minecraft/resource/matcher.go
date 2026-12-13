@@ -273,10 +273,12 @@ func (m *ChunkMatcher) readFile(data []byte, chunk *matcherChunk, offset int) er
 	if len(data) < start {
 		return errUnfinished
 	}
-	name := path.Clean(resourceArchivePath(string(data[localHeaderSize:nameEnd])))
+	stored := resourceArchivePath(string(data[localHeaderSize:nameEnd]))
+	name := path.Clean(stored)
 	segments := pathSegments(name)
 	if path.Base(name) == "manifest.json" {
-		depth, identity := len(segments), m.identity
+		// Rank by the stored depth, as ReadBytes does, so dot segments can't lift a manifest to the root.
+		depth, identity := strings.Count(stored, "/")+1, m.identity
 		switch {
 		case m.manifestDepth == 0 || depth < m.manifestDepth:
 			m.manifestDir, m.manifestDepth, m.manifestAmbiguous = path.Dir(name), depth, false
