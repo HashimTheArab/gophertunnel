@@ -470,3 +470,14 @@ func TestChunkMatcher_RootIdentity(t *testing.T) {
 		})
 	}
 }
+
+// TestChunkMatcher_TruncatedIdentity leaves a pack cut off before its end record unidentified.
+func TestChunkMatcher_TruncatedIdentity(t *testing.T) {
+	data := zipArchive(zipFile{"manifest.json", testManifest, true, inHeader})
+	m := NewChunkMatcher("entity", 1, nil)
+	m.TrackIdentity()
+	m.Add(0, data[:bytes.Index(data, centralHeader)])
+	if _, _, ok := m.Identity(); ok {
+		t.Fatal("identified truncated pack")
+	}
+}

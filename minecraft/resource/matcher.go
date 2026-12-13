@@ -80,7 +80,7 @@ func (m *ChunkMatcher) TrackIdentity() { m.identity = &manifestIdentity{} }
 
 // Identity returns the root manifest's UUID and version after all chunks arrive with tracking enabled.
 func (m *ChunkMatcher) Identity() (uuid.UUID, string, bool) {
-	if m.identity == nil || m.missing != 0 || m.manifestAmbiguous || m.identity.id == uuid.Nil {
+	if m.identity == nil || m.missing != 0 || m.manifestAmbiguous || m.identity.id == uuid.Nil || !m.ended() {
 		return uuid.Nil, "", false
 	}
 	return m.identity.id, m.identity.version, true
@@ -112,20 +112,23 @@ func NewChunkMatcher(dir string, count uint32, match func(data []byte) bool) *Ch
 // Matched reports whether a file matched. An ambiguous root, truncated archive or incomplete
 // search without a match leaves ok false.
 func (m *ChunkMatcher) Matched() (matched, ok bool) {
-	if m.manifestDepth == 0 || m.manifestAmbiguous {
+	if m.manifestDepth == 0 || m.manifestAmbiguous || !m.ended() {
 		return false, false
 	}
-	// The end record and its declared comment must reach the end of the received bytes.
+	_, matched = m.roots[strings.ToLower(m.manifestDir)]
+	return matched, matched || !m.incomplete
+}
+
+// ended reports whether an end record and its declared comment reach the end of the received bytes.
+func (m *ChunkMatcher) ended() bool {
 	size := 0
 	for i := len(m.chunks) - 1; i >= 0 && size <= endRecordSize+65535; i-- {
-		chunk := &m.chunks[i]
-		size += chunk.size
-		if chunk.end != 0 && chunk.end == size {
-			_, matched = m.roots[strings.ToLower(m.manifestDir)]
-			return matched, matched || !m.incomplete
+		size += m.chunks[i].size
+		if m.chunks[i].end != 0 && m.chunks[i].end == size {
+			return true
 		}
 	}
-	return false, false
+	return false
 }
 
 // Missing returns how many chunks haven't been added.
