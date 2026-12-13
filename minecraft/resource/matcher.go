@@ -10,6 +10,9 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/df-mc/jsonc"
+	"github.com/google/uuid"
 )
 
 const (
@@ -57,6 +60,8 @@ type ChunkMatcher struct {
 	// dir needs. The last one covers everything deeper.
 	work [4]int
 
+	headers           uint64 // complete local signatures within individual chunks
+	identity          *manifestIdentity
 	manifestDir       string
 	manifestDepth     int
 	manifestAmbiguous bool
@@ -64,12 +69,55 @@ type ChunkMatcher struct {
 	roots             map[string]struct{} // lower-case parents of the directories with a match
 }
 
+type manifestIdentity struct {
+	chunk   *matcherChunk
+	offset  int
+	id      uuid.UUID
+	version string
+}
+
+// TrackIdentity enables manifest decoding for transfers identified by UUID alone. Call it before Add.
+func (m *ChunkMatcher) TrackIdentity() { m.identity = &manifestIdentity{} }
+
+// Identity returns the root manifest's UUID and version after all chunks arrive with tracking enabled.
+// Extra local headers, including those inside a stored ZIP, leave the identity unresolved.
+func (m *ChunkMatcher) Identity() (uuid.UUID, string, bool) {
+	if m.identity == nil || m.missing != 0 || m.manifestAmbiguous || m.identity.id == uuid.Nil {
+		return uuid.Nil, "", false
+	}
+	end := m.endRecord()
+	if end == nil || m.localHeaders() != uint64(end.entries) {
+		return uuid.Nil, "", false
+	}
+	return m.identity.id, m.identity.version, true
+}
+
+// Count split signatures in archive order, independently of which files the matcher could read.
+func (m *ChunkMatcher) localHeaders() uint64 {
+	count := m.headers
+	var edge [6]byte
+	for i := range m.chunks {
+		chunk := &m.chunks[i]
+		n := min(3, chunk.size)
+		copy(edge[3:], chunk.first[:n])
+		count += uint64(bytes.Count(edge[:3+n], localHeader))
+		if n == 3 {
+			copy(edge[:3], chunk.last[:])
+		} else {
+			copy(edge[:3], edge[n:n+3])
+		}
+	}
+	return count
+}
+
 type matcherChunk struct {
-	added bool
-	size  int
-	end   int    // end of the ZIP comment, relative to this chunk
-	head  []byte // the chunk's start, until the chunk before it is added
-	tail  []byte // the unfinished end of the chunk before it, until this one is added
+	added       bool
+	first, last [3]byte
+	entries     uint16 // entry count from the ZIP end record
+	size        int
+	end         int    // end of the ZIP comment, relative to this chunk
+	head        []byte // the chunk's start, until the chunk before it is added
+	tail        []byte // the unfinished end of the chunk before it, until this one is added
 }
 
 // ChunkMatcherSize returns the initial Held value, capped at math.MaxInt.
@@ -90,20 +138,23 @@ func NewChunkMatcher(dir string, count uint32, match func(data []byte) bool) *Ch
 // Matched reports whether a file matched. An ambiguous root, truncated archive or incomplete
 // search without a match leaves ok false.
 func (m *ChunkMatcher) Matched() (matched, ok bool) {
-	if m.manifestDepth == 0 || m.manifestAmbiguous {
+	if m.manifestDepth == 0 || m.manifestAmbiguous || m.endRecord() == nil {
 		return false, false
 	}
-	// The end record and its declared comment must reach the end of the received bytes.
+	_, matched = m.roots[strings.ToLower(m.manifestDir)]
+	return matched, matched || !m.incomplete
+}
+
+// The end record and its declared comment must reach the end of the received bytes.
+func (m *ChunkMatcher) endRecord() *matcherChunk {
 	size := 0
 	for i := len(m.chunks) - 1; i >= 0 && size <= endRecordSize+65535; i-- {
-		chunk := &m.chunks[i]
-		size += chunk.size
-		if chunk.end != 0 && chunk.end == size {
-			_, matched = m.roots[strings.ToLower(m.manifestDir)]
-			return matched, matched || !m.incomplete
+		size += m.chunks[i].size
+		if m.chunks[i].end != 0 && m.chunks[i].end == size {
+			return &m.chunks[i]
 		}
 	}
-	return false, false
+	return nil
 }
 
 // Missing returns how many chunks haven't been added.
@@ -120,6 +171,11 @@ func (m *ChunkMatcher) Add(index uint32, data []byte) {
 	chunk := &m.chunks[index]
 	chunk.added = true
 	chunk.size = len(data)
+	if m.identity != nil {
+		m.headers += uint64(bytes.Count(data, localHeader))
+		copy(chunk.first[:], data)
+		copy(chunk.last[:], data[max(0, len(data)-3):])
+	}
 	m.missing--
 
 	tail := m.search(chunk, data, len(data))
@@ -173,6 +229,7 @@ func (m *ChunkMatcher) search(chunk *matcherChunk, data []byte, limit int) (tail
 		stop := at + endRecordSize + int(binary.LittleEndian.Uint16(data[at+20:]))
 		if stop >= len(data) {
 			chunk.end = chunk.size - limit + stop
+			chunk.entries = binary.LittleEndian.Uint16(data[at+10:])
 			if stop == len(data) {
 				tail = nil
 				break
@@ -195,14 +252,14 @@ func (m *ChunkMatcher) search(chunk *matcherChunk, data []byte, limit int) (tail
 			return nil
 		}
 		at += i
-		if m.readFile(data[at:]) != nil {
+		if m.readFile(data[at:], chunk, chunk.size-limit+at) != nil {
 			return data[at:]
 		}
 	}
 }
 
 // readFile reads the file whose local header starts data. It fails only if the file doesn't end in data.
-func (m *ChunkMatcher) readFile(data []byte) error {
+func (m *ChunkMatcher) readFile(data []byte, chunk *matcherChunk, offset int) error {
 	if len(data) < localHeaderSize {
 		return errUnfinished
 	}
@@ -216,14 +273,29 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 	if len(data) < start {
 		return errUnfinished
 	}
-	name := path.Clean(resourceArchivePath(string(data[localHeaderSize:nameEnd])))
+	stored := resourceArchivePath(string(data[localHeaderSize:nameEnd]))
+	name := path.Clean(stored)
 	segments := pathSegments(name)
 	if path.Base(name) == "manifest.json" {
-		switch depth := len(segments); {
+		depth, identity := len(segments), m.identity
+		switch {
 		case m.manifestDepth == 0 || depth < m.manifestDepth:
 			m.manifestDir, m.manifestDepth, m.manifestAmbiguous = path.Dir(name), depth, false
-		case depth == m.manifestDepth && path.Dir(name) != m.manifestDir:
-			m.manifestAmbiguous = true
+			if identity != nil {
+				*identity = manifestIdentity{chunk: chunk, offset: offset}
+			}
+		case depth == m.manifestDepth:
+			// A split header is visited again when its successor arrives.
+			if path.Dir(name) != m.manifestDir || identity != nil && (identity.chunk != chunk || identity.offset != offset) {
+				m.manifestAmbiguous = true
+			}
+		}
+		// ReadBytes ranks names as stored, so an unclean root name leaves the identity unresolved.
+		if identity != nil && depth == m.manifestDepth && !m.manifestAmbiguous && name == stored {
+			work := &m.work[min(depth-1, len(m.work)-1)]
+			if err := identity.read(data, nameEnd, start, work); err != nil {
+				return err
+			}
 		}
 	}
 	if !strings.EqualFold(path.Ext(name), ".json") {
@@ -256,6 +328,26 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 		if strings.EqualFold(dirs[i], m.dir) {
 			m.roots[strings.ToLower(path.Join(".", strings.Join(dirs[:i], "/")))] = struct{}{}
 		}
+	}
+	return nil
+}
+
+func (identity *manifestIdentity) read(data []byte, nameEnd, start int, work *int) error {
+	if *work >= maxMatcherWork {
+		return nil
+	}
+	content, err := readContent(data, nameEnd, start, work)
+	if content == nil {
+		return err
+	}
+	var manifest struct {
+		Header struct {
+			UUID    uuid.UUID
+			Version *Version
+		}
+	}
+	if jsonc.UnmarshalLenient(content, &manifest) == nil && manifest.Header.Version != nil {
+		identity.id, identity.version = manifest.Header.UUID, versionString(*manifest.Header.Version)
 	}
 	return nil
 }

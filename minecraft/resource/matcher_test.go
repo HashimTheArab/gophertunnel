@@ -92,7 +92,10 @@ func zipArchive(files ...zipFile) []byte {
 		}
 	}
 	buf.WriteString("PK\x01\x02 the rest of the central directory PK\x05\x06")
-	buf.Write(make([]byte, 18))
+	var end [18]byte
+	le.PutUint16(end[4:], uint16(len(files)))
+	le.PutUint16(end[6:], uint16(len(files)))
+	buf.Write(end[:])
 	return buf.Bytes()
 }
 
@@ -416,5 +419,151 @@ func TestChunkMatcherSizeLargeCount(t *testing.T) {
 	const count = 1 << 27
 	if got, want := ChunkMatcherSize(count), int(min(uint64(count)*matcherChunkCost, math.MaxInt)); got != want {
 		t.Fatalf("size = %d, want %d", got, want)
+	}
+}
+
+func TestChunkMatcher_SplitManifestIdentity(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		data := zipArchive(zipFile{"pack/manifest.json", testManifest, stored, inDescriptor}, zipFile{"pack/entity/a.json", "hit", stored, inHeader})
+		for _, cut := range []int{1, localHeaderSize + len("pack/manifest.json") + 6} {
+			chunks := [][]byte{data[:cut], data[cut:]}
+			for _, first := range []uint32{0, 1} {
+				m := NewChunkMatcher("entity", 2, func(b []byte) bool { return string(b) == "hit" })
+				m.TrackIdentity()
+				m.Add(first, chunks[first])
+				if _, _, ok := m.Identity(); ok {
+					t.Fatal("identified unfinished pack")
+				}
+				m.Add(1-first, chunks[1-first])
+				id, version, ok := m.Identity()
+				if !ok || id.String() != "0b5b8f8e-5c5e-4c43-8f3e-0d2f6f5a1b01" || version != "1.0.0" {
+					t.Fatalf("stored=%v cut=%d first=%d: got %v %q %v", stored, cut, first, id, version, ok)
+				}
+				if hit, ok := m.Matched(); !ok || !hit {
+					t.Fatal("lost entity match")
+				}
+			}
+		}
+	}
+}
+
+func TestChunkMatcher_RootIdentity(t *testing.T) {
+	root := zipFile{"manifest.json", strings.ReplaceAll(testManifest, "[1, 0, 0]", `"2.0"`), true, inHeader}
+	nested := zipFile{"pack/manifest.json", testManifest, true, inHeader}
+	for _, tc := range []struct {
+		name  string
+		files []zipFile
+		want  string
+	}{
+		{"shallower last", []zipFile{nested, root}, "2.0.0"},
+		{"shallower first", []zipFile{root, nested}, "2.0.0"},
+		{"duplicate", []zipFile{root, root}, ""},
+		{"invalid duplicate last", []zipFile{root, {"manifest.json", "{", false, inHeader}}, ""},
+		{"invalid duplicate first", []zipFile{{"manifest.json", "{", false, inHeader}, root}, ""},
+		{"two roots", []zipFile{nested, {"other/manifest.json", testManifest, true, inHeader}}, ""},
+		{"missing version", []zipFile{nested, {"manifest.json", `{"header":{"uuid":"0b5b8f8e-5c5e-4c43-8f3e-0d2f6f5a1b01"}}`, true, inHeader}}, ""},
+		{"oversize", []zipFile{nested, {"manifest.json", testManifest + strings.Repeat(" ", maxMatcherFile), true, inHeader}}, ""},
+		{"invalid", []zipFile{nested, {"manifest.json", "{", false, inHeader}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewChunkMatcher("entity", 1, nil)
+			m.TrackIdentity()
+			m.Add(0, zipArchive(tc.files...))
+			if _, version, ok := m.Identity(); ok != (tc.want != "") || version != tc.want {
+				t.Fatalf("got %q, %v", version, ok)
+			}
+		})
+	}
+}
+
+// A duplicate root manifest too large to finish from the held head still makes the identity ambiguous.
+func TestChunkMatcher_UnfinishedDuplicateIdentity(t *testing.T) {
+	dup := zipFile{"manifest.json", testManifest + strings.Repeat(" ", 48<<10), true, inHeader}
+	data := zipArchive(zipFile{"manifest.json", testManifest, true, inHeader}, dup)
+	cut := bytes.LastIndex(data, localHeader) + 100
+	for _, first := range []uint32{0, 1} {
+		m := NewChunkMatcher("entity", 2, nil)
+		m.TrackIdentity()
+		chunks := [][]byte{data[:cut], data[cut:]}
+		m.Add(first, chunks[first])
+		m.Add(1-first, chunks[1-first])
+		if _, version, ok := m.Identity(); ok {
+			t.Fatalf("first %d: identified duplicate manifests as %q", first, version)
+		}
+	}
+}
+
+// TestChunkMatcher_TruncatedIdentity leaves a pack cut off before its end record unidentified.
+func TestChunkMatcher_TruncatedIdentity(t *testing.T) {
+	data := zipArchive(zipFile{"manifest.json", testManifest, true, inHeader})
+	m := NewChunkMatcher("entity", 1, nil)
+	m.TrackIdentity()
+	m.Add(0, data[:bytes.Index(data, centralHeader)])
+	if _, _, ok := m.Identity(); ok {
+		t.Fatal("identified truncated pack")
+	}
+}
+
+// The shallowest manifest must be an entry of the pack itself.
+func TestChunkMatcher_EmbeddedManifest(t *testing.T) {
+	v2 := strings.ReplaceAll(testManifest, "[1, 0, 0]", "[2, 0, 0]")
+	inner := packArchive(t, map[string]string{"manifest.json": v2, "entity/player.json": "hit"})
+	for _, tc := range []struct{ name, file, content, want string }{
+		{"outer", "manifest.json", v2, "2.0.0"},
+		{"embedded", "pack/backup.zip", string(inner), ""},
+		{"local record only", "pack/data.bin", string(inner[:bytes.Index(inner, centralHeader)]), ""},
+		{"dot segments", "misc/other/../../manifest.json", v2, ""},
+		{"trailing dot", "manifest.json/.", v2, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			w := zip.NewWriter(&buf)
+			for _, f := range [][2]string{{"a/b/manifest.json", testManifest}, {tc.file, tc.content}} {
+				entry, err := w.CreateHeader(&zip.FileHeader{Name: f[0], Method: zip.Store})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = entry.Write([]byte(f[1])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			data := buf.Bytes()
+			outer, err := ReadBytes(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" && outer.Version() != "1.0.0" || tc.want != "" && outer.Version() != tc.want {
+				t.Fatal("invalid outer pack fixture")
+			}
+			for cut := 0; cut <= len(data); cut++ {
+				chunks := [][]byte{data[:cut], data[cut:]}
+				for _, first := range []uint32{0, 1} {
+					m := NewChunkMatcher("entity", 2, func(b []byte) bool { return string(b) == "hit" })
+					m.TrackIdentity()
+					m.Add(first, chunks[first])
+					m.Add(1-first, chunks[1-first])
+					id, version, ok := m.Identity()
+					if ok != (tc.want != "") || ok && (id != outer.UUID() || version != outer.Version()) {
+						t.Fatalf("cut %d first %d: streamed %q, %v, outer %q", cut, first, version, ok, outer.Version())
+					}
+				}
+			}
+		})
+	}
+}
+
+// Count each signature once even when its four bytes arrive separately.
+func TestChunkMatcher_HeaderEdges(t *testing.T) {
+	data := []byte("PK\x03\x04PK\x03\x04")
+	m := NewChunkMatcher("entity", uint32(len(data)), nil)
+	m.TrackIdentity()
+	for i := len(data) - 1; i >= 0; i-- {
+		m.Add(uint32(i), data[i:i+1])
+	}
+	if got := m.localHeaders(); got != 2 {
+		t.Fatalf("counted %d headers, want 2", got)
 	}
 }
