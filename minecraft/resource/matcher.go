@@ -63,7 +63,7 @@ type ChunkMatcher struct {
 	track             bool   // decode the root manifest's identity
 	headers           uint64 // complete local signatures within individual chunks
 	id                uuid.UUID
-	version           string // empty until the root manifest is read; id stays nil if it doesn't decode
+	version           string // empty until the root manifest decodes
 	manifestDir       string
 	manifestDepth     int
 	manifestAmbiguous bool
@@ -321,15 +321,14 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 	return nil
 }
 
-// A split file is only read again after it was unfinished, so a second visit is a duplicate manifest,
-// whether or not either one decodes.
+// A split file is only read again after it was unfinished, so a second decode is a duplicate manifest.
 func (m *ChunkMatcher) readIdentity(data []byte, nameEnd, start int, work *int) error {
-	var content []byte
-	if *work < maxMatcherWork {
-		var err error
-		if content, err = readContent(data, nameEnd, start, work); err != nil {
-			return err
-		}
+	if *work >= maxMatcherWork {
+		return nil
+	}
+	content, err := readContent(data, nameEnd, start, work)
+	if content == nil {
+		return err
 	}
 	var manifest struct {
 		Header struct {
@@ -337,9 +336,8 @@ func (m *ChunkMatcher) readIdentity(data []byte, nameEnd, start int, work *int) 
 			Version *Version
 		}
 	}
-	m.manifestAmbiguous = m.version != ""
-	m.id, m.version = uuid.Nil, "unreadable"
-	if content != nil && jsonc.UnmarshalLenient(content, &manifest) == nil && manifest.Header.Version != nil {
+	if jsonc.UnmarshalLenient(content, &manifest) == nil && manifest.Header.Version != nil {
+		m.manifestAmbiguous = m.version != ""
 		m.id, m.version = manifest.Header.UUID, versionString(*manifest.Header.Version)
 	}
 	return nil
