@@ -493,13 +493,13 @@ func TestChunkMatcher_EmbeddedManifest(t *testing.T) {
 		{"outer", "manifest.json", v2, "2.0.0"},
 		{"embedded", "pack/backup.zip", string(inner), ""},
 		{"local record only", "pack/data.bin", string(inner[:bytes.Index(inner, centralHeader)]), ""},
-		{"dot segments", "misc/../manifest.json", v2, ""},
+		{"dot segments", "misc/other/../../manifest.json", v2, ""},
 		{"trailing dot", "manifest.json/.", v2, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			w := zip.NewWriter(&buf)
-			for _, f := range [][2]string{{"pack/manifest.json", testManifest}, {tc.file, tc.content}} {
+			for _, f := range [][2]string{{"a/b/manifest.json", testManifest}, {tc.file, tc.content}} {
 				entry, err := w.CreateHeader(&zip.FileHeader{Name: f[0], Method: zip.Store})
 				if err != nil {
 					t.Fatal(err)
