@@ -90,7 +90,8 @@ func zipArchive(files ...zipFile) []byte {
 			buf.Write(sizes)
 		}
 	}
-	buf.WriteString("PK\x01\x02 the rest of the central directory PK\x05\x06 and its end")
+	buf.WriteString("PK\x01\x02 the rest of the central directory PK\x05\x06")
+	buf.Write(make([]byte, 18))
 	return buf.Bytes()
 }
 
@@ -182,7 +183,8 @@ func TestChunkMatcher_PackRoot(t *testing.T) {
 // TestChunkMatcher_CutOffPack has an answer only once the archive's end passed, wherever it crosses chunks.
 func TestChunkMatcher_CutOffPack(t *testing.T) {
 	data := packArchive(t, map[string]string{"manifest.json": testManifest})
-	end := bytes.LastIndex(data, endRecord)
+	binary.LittleEndian.PutUint16(data[len(data)-2:], 4)
+	data = append(data, "note"...)
 	for size := 4; size <= len(data); size++ {
 		for _, order := range []func(int) []int{rand.Perm, inOrder} {
 			m := NewChunkMatcher("entity", 2, nil)
@@ -194,7 +196,7 @@ func TestChunkMatcher_CutOffPack(t *testing.T) {
 			}
 		}
 	}
-	for _, size := range []int{bytes.Index(data, centralHeader), end} {
+	for size := bytes.Index(data, centralHeader); size < len(data); size++ {
 		m := NewChunkMatcher("entity", 1, nil)
 		m.Add(0, data[:size])
 		if _, ok := m.Matched(); ok {
@@ -374,5 +376,36 @@ func TestChunkMatcher_SequentialLongEntry(t *testing.T) {
 	m := addChunks(t, data, size, inOrder, func(b []byte) bool { return string(b) == body })
 	if matched, ok := m.Matched(); !matched || !ok {
 		t.Fatal("lost an in-order file across the download boundary")
+	}
+}
+
+// A file outside the retained edges leaves a miss undecided, even with every chunk present.
+func TestChunkMatcher_IncompleteMiss(t *testing.T) {
+	data := zipArchive(zipFile{"manifest.json", "{}", true, inHeader},
+		zipFile{"entity/a.json", strings.Repeat("a", 112<<10), true, inHeader})
+	reverse := func(n int) []int { order := inOrder(n); slices.Reverse(order); return order }
+	for _, tc := range []struct {
+		size  int
+		order func(int) []int
+	}{
+		{64 << 10, reverse}, {48 << 10, inOrder},
+	} {
+		m := addChunks(t, data, tc.size, tc.order, func([]byte) bool { return true })
+		if matched, ok := m.Matched(); matched || ok {
+			t.Errorf("size %d: got (%v,%v) for unfinished file", tc.size, matched, ok)
+		}
+	}
+	data = zipArchive(zipFile{"manifest.json", "{}", true, inHeader}, zipFile{"entity/hit.json", "match", true, inHeader}, zipFile{"entity/large.json", strings.Repeat("a", 112<<10), true, inHeader})
+	m := addChunks(t, data, 48<<10, inOrder, func(b []byte) bool { return string(b) == "match" })
+	if matched, ok := m.Matched(); !matched || !ok {
+		t.Fatal("unfinished file discarded a confirmed match")
+	}
+}
+
+func TestChunkMatcher_UnreadableCandidate(t *testing.T) {
+	data := packArchive(t, map[string]string{"manifest.json": testManifest, "entity/player.json": strings.Repeat("x", maxMatcherFile+1)})
+	m := addChunks(t, data, len(data), inOrder, func([]byte) bool { return true })
+	if _, ok := m.Matched(); ok {
+		t.Fatal("an oversized file produced a cacheable negative")
 	}
 }
