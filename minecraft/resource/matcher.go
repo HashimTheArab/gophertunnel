@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ const (
 	maxMatcherRoots = 16
 
 	localHeaderSize = 30
+	endRecordSize   = 22
 	descriptorFlag  = 1 << 3
 )
 
@@ -58,14 +60,21 @@ type ChunkMatcher struct {
 	manifestDir       string
 	manifestDepth     int
 	manifestAmbiguous bool
-	ended             bool                // whether the archive's end record passed
+	incomplete        bool                // a candidate exceeded a scan limit
 	roots             map[string]struct{} // lower-case parents of the directories with a match
 }
 
 type matcherChunk struct {
 	added bool
+	size  int
+	end   int    // end of the ZIP comment, relative to this chunk
 	head  []byte // the chunk's start, until the chunk before it is added
 	tail  []byte // the unfinished end of the chunk before it, until this one is added
+}
+
+// ChunkMatcherSize returns the initial Held value, capped at math.MaxInt.
+func ChunkMatcherSize(count uint32) int {
+	return int(min(uint64(count)*matcherChunkCost, math.MaxInt))
 }
 
 // NewChunkMatcher returns a ChunkMatcher for a pack of count chunks. It looks at the JSON files below dir, a
@@ -74,19 +83,27 @@ type matcherChunk struct {
 func NewChunkMatcher(dir string, count uint32, match func(data []byte) bool) *ChunkMatcher {
 	return &ChunkMatcher{
 		dir: dir, match: match, chunks: make([]matcherChunk, count), missing: count,
-		held: int(count) * matcherChunkCost, roots: map[string]struct{}{},
+		held: ChunkMatcherSize(count), roots: map[string]struct{}{},
 	}
 }
 
-// Matched reports whether a file in the chunks added so far matched. ok is false if they hold no
-// complete pack: no manifest, several at the same depth, or no end of the archive. Both are final once
-// Missing returns 0.
+// Matched reports whether a file matched. An ambiguous root, truncated archive or incomplete
+// search without a match leaves ok false.
 func (m *ChunkMatcher) Matched() (matched, ok bool) {
-	if m.manifestDepth == 0 || m.manifestAmbiguous || !m.ended {
+	if m.manifestDepth == 0 || m.manifestAmbiguous {
 		return false, false
 	}
-	_, matched = m.roots[strings.ToLower(m.manifestDir)]
-	return matched, true
+	// The end record and its declared comment must reach the end of the received bytes.
+	size := 0
+	for i := len(m.chunks) - 1; i >= 0 && size <= endRecordSize+65535; i-- {
+		chunk := &m.chunks[i]
+		size += chunk.size
+		if chunk.end != 0 && chunk.end == size {
+			_, matched = m.roots[strings.ToLower(m.manifestDir)]
+			return matched, matched || !m.incomplete
+		}
+	}
+	return false, false
 }
 
 // Missing returns how many chunks haven't been added.
@@ -102,19 +119,22 @@ func (m *ChunkMatcher) Add(index uint32, data []byte) {
 	}
 	chunk := &m.chunks[index]
 	chunk.added = true
+	chunk.size = len(data)
 	m.missing--
 
-	tail := m.search(data, len(data))
+	tail := m.search(chunk, data, len(data))
 	if index+1 < uint32(len(m.chunks)) {
 		if next := &m.chunks[index+1]; next.added {
 			if len(tail) != 0 {
-				m.search(append(bytes.Clone(tail), next.head...), len(tail))
+				m.join(chunk, bytes.Clone(tail), next.head)
 			}
 			m.held -= len(next.head)
 			next.head = nil
 		} else if len(tail) <= maxMatcherFile {
 			next.tail = bytes.Clone(tail)
 			m.held += len(tail)
+		} else {
+			m.incomplete = true
 		}
 	}
 
@@ -124,20 +144,49 @@ func (m *ChunkMatcher) Add(index uint32, data []byte) {
 		m.held += len(head)
 	} else if len(chunk.tail) > 0 {
 		m.held -= len(chunk.tail)
-		m.search(append(chunk.tail, data[:min(len(data), maxMatcherFile)]...), len(chunk.tail))
+		m.join(&m.chunks[index-1], chunk.tail, data[:min(len(data), maxMatcherFile)])
 		chunk.tail = nil
+	}
+}
+
+// Only an unfinished file makes a miss inconclusive. ZIP comments can contain partial end records.
+func (m *ChunkMatcher) join(chunk *matcherChunk, tail, head []byte) {
+	if rest := m.search(chunk, append(tail, head...), len(tail)); bytes.HasPrefix(rest, localHeader) {
+		m.incomplete = true
 	}
 }
 
 // search reads the files whose header starts in data[:limit], and returns the part of data that may belong
 // to a file continuing after it.
-func (m *ChunkMatcher) search(data []byte, limit int) (tail []byte) {
-	m.ended = m.ended || bytes.Contains(data, endRecord)
+func (m *ChunkMatcher) search(chunk *matcherChunk, data []byte, limit int) (tail []byte) {
+	// A ZIP comment can contain the end signature, including at the very end.
+	for end := min(len(data), limit+len(endRecord)-1); end >= len(endRecord); {
+		at := bytes.LastIndex(data[:end], endRecord)
+		if at < 0 {
+			break
+		}
+		end = at
+		if len(data)-at < endRecordSize {
+			tail = data[at:]
+			continue
+		}
+		stop := at + endRecordSize + int(binary.LittleEndian.Uint16(data[at+20:]))
+		if stop >= len(data) {
+			chunk.end = chunk.size - limit + stop
+			if stop == len(data) {
+				tail = nil
+				break
+			}
+		}
+	}
 	for at := 0; ; at++ {
 		i := bytes.Index(data[at:], localHeader)
 		if i < 0 || at+i >= limit {
+			if tail != nil {
+				return tail
+			}
 			// Only a split signature can start a new record here.
-			for n := min(len(data), len(localHeader)-1); n > 0; n-- {
+			for n := min(len(data), len(localHeader)-1); n > len(data)-limit; n-- {
 				suffix := data[len(data)-n:]
 				if bytes.HasPrefix(localHeader, suffix) || bytes.HasPrefix(endRecord, suffix) {
 					return suffix
@@ -177,7 +226,7 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 			m.manifestAmbiguous = true
 		}
 	}
-	if !strings.EqualFold(path.Ext(name), ".json") || len(m.roots) == maxMatcherRoots {
+	if !strings.EqualFold(path.Ext(name), ".json") {
 		return nil
 	}
 	dirs := segments[:len(segments)-1]
@@ -190,12 +239,17 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 		return nil
 	}
 	work := &m.work[min(depth, len(m.work)-1)]
-	if *work >= maxMatcherWork {
+	if *work >= maxMatcherWork || len(m.roots) == maxMatcherRoots {
+		m.incomplete = true
 		return nil
 	}
 	content, err := readContent(data, nameEnd, start, work)
-	if err != nil || content == nil || !m.match(content) {
+	if err != nil || content == nil {
+		m.incomplete = m.incomplete || err == nil
 		return err
+	}
+	if !m.match(content) {
+		return nil
 	}
 	// The pack's folder may have dir's name too, so each one may be below the root.
 	for i := depth; i < len(dirs) && len(m.roots) < maxMatcherRoots; i++ {
