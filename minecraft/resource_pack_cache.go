@@ -14,17 +14,19 @@ import (
 )
 
 // ResourcePackCacheKey identifies a resource pack advertised in the ResourcePacksInfo packet. Like the
-// vanilla client's own pack cache, pack content is assumed not to change without a version bump; the
-// advertised size is included as an extra guard.
+// vanilla client's own pack cache, pack content is assumed not to change without a version bump.
 type ResourcePackCacheKey struct {
 	UUID    uuid.UUID
 	Version string
-	Size    uint64
+	// Size is the size advertised in ResourcePacksInfo. A cache may key on it as an extra guard, but the
+	// pack itself may differ: some servers, such as Realms, send archives of another size than they advertise.
+	Size uint64
 }
 
-// Matches reports whether pack has the UUID, version and size the key holds.
+// Matches reports whether pack has the UUID and version the key holds. The size is not compared, as the
+// archive a server sends may differ in size from its advertisement.
 func (key ResourcePackCacheKey) Matches(pack *resource.Pack) bool {
-	return pack.UUID() == key.UUID && resource.SameVersion(pack.Version(), key.Version) && uint64(pack.Size()) == key.Size
+	return pack.UUID() == key.UUID && resource.SameVersion(pack.Version(), key.Version)
 }
 
 // ResourcePackCache allows a Dialer to reuse resource packs downloaded earlier. Cache failures are
