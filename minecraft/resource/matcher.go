@@ -314,12 +314,9 @@ func (m *ChunkMatcher) readFile(data []byte, chunk *matcherChunk, offset int) er
 		return nil
 	}
 	content, err := readContent(data, nameEnd, start, work)
-	if err != nil {
+	if err != nil || content == nil {
+		m.incomplete = m.incomplete || err == nil
 		return err
-	}
-	if content == nil {
-		m.incomplete = true
-		return nil
 	}
 	if !m.match(content) {
 		return nil
