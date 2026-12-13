@@ -107,7 +107,7 @@ type World struct {
 
 	// handleID is the identifier of the activity associated with the World.
 	handleID uuid.UUID
-	// ownerXUID is the activity's creator as recorded by Xbox Live.
+	// ownerXUID is the activity owner recorded by Xbox Live.
 	ownerXUID string
 	// client is the API Client bound to this World.
 	// It is only present when the World is part of the results returned by [Client.Worlds].
@@ -128,8 +128,8 @@ func (w World) HandleID() uuid.UUID {
 	return w.handleID
 }
 
-// OwnerXUID returns the XUID Xbox Live records as the session's creator. Unlike OwnerID, the host
-// cannot set it. It is empty unless the World came from [Client.Worlds].
+// OwnerXUID returns the Xbox activity owner's XUID, which can differ from the world's host.
+// It is empty unless the World came from [Client.Worlds].
 func (w World) OwnerXUID() string {
 	return w.ownerXUID
 }
