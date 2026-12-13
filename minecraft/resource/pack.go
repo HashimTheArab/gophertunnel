@@ -373,37 +373,6 @@ func (p *Pack) HasResourceFile(filePath string) bool {
 	return err == nil
 }
 
-// ResourceFiles returns the regular files below dir, as paths relative to the
-// pack's manifest directory. Directory names match case-insensitively.
-func (p *Pack) ResourceFiles(dir string) ([]string, error) {
-	if !fs.ValidPath(dir) {
-		return nil, fmt.Errorf("invalid resource directory %q", dir)
-	}
-	zr, err := zip.NewReader(p.content, int64(p.content.Size()))
-	if err != nil {
-		return nil, fmt.Errorf("open resource pack archive: %w", err)
-	}
-	manifest, want := pathSegments(p.manifestDir), pathSegments(path.Join(p.manifestDir, dir))
-	var files []string
-	for _, file := range zr.File {
-		segments := pathSegments(resourceArchivePath(file.Name))
-		if len(segments) <= len(want) || !file.FileInfo().Mode().IsRegular() {
-			continue
-		}
-		matches := true
-		for i, segment := range want {
-			if !strings.EqualFold(segments[i], segment) {
-				matches = false
-				break
-			}
-		}
-		if matches {
-			files = append(files, strings.Join(segments[len(manifest):], "/"))
-		}
-	}
-	return files, nil
-}
-
 // pathSegments splits a cleaned slash path; the root "." has no segments.
 func pathSegments(p string) []string {
 	if p == "." {
