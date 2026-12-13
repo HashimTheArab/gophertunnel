@@ -92,7 +92,10 @@ func zipArchive(files ...zipFile) []byte {
 		}
 	}
 	buf.WriteString("PK\x01\x02 the rest of the central directory PK\x05\x06")
-	buf.Write(make([]byte, 18))
+	var end [18]byte
+	le.PutUint16(end[4:], uint16(len(files)))
+	le.PutUint16(end[6:], uint16(len(files)))
+	buf.Write(end[:])
 	return buf.Bytes()
 }
 
@@ -479,5 +482,67 @@ func TestChunkMatcher_TruncatedIdentity(t *testing.T) {
 	m.Add(0, data[:bytes.Index(data, centralHeader)])
 	if _, _, ok := m.Identity(); ok {
 		t.Fatal("identified truncated pack")
+	}
+}
+
+// The shallowest manifest must be an entry of the pack itself.
+func TestChunkMatcher_EmbeddedManifest(t *testing.T) {
+	v2 := strings.ReplaceAll(testManifest, "[1, 0, 0]", "[2, 0, 0]")
+	inner := packArchive(t, map[string]string{"manifest.json": v2, "entity/player.json": "hit"})
+	for _, tc := range []struct{ name, file, content, want string }{
+		{"outer", "manifest.json", v2, "2.0.0"},
+		{"embedded", "pack/backup.zip", string(inner), ""},
+		{"local record only", "pack/data.bin", string(inner[:bytes.Index(inner, centralHeader)]), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			w := zip.NewWriter(&buf)
+			for _, f := range [][2]string{{"pack/manifest.json", testManifest}, {tc.file, tc.content}} {
+				entry, err := w.CreateHeader(&zip.FileHeader{Name: f[0], Method: zip.Store})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = entry.Write([]byte(f[1])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			data := buf.Bytes()
+			outer, err := ReadBytes(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" && outer.Version() != "1.0.0" || tc.want != "" && outer.Version() != tc.want {
+				t.Fatal("invalid outer pack fixture")
+			}
+			for cut := 0; cut <= len(data); cut++ {
+				chunks := [][]byte{data[:cut], data[cut:]}
+				for _, first := range []uint32{0, 1} {
+					m := NewChunkMatcher("entity", 2, func(b []byte) bool { return string(b) == "hit" })
+					m.TrackIdentity()
+					m.Add(first, chunks[first])
+					m.Add(1-first, chunks[1-first])
+					id, version, ok := m.Identity()
+					if ok != (tc.want != "") || ok && (id != outer.UUID() || version != outer.Version()) {
+						t.Fatalf("cut %d first %d: streamed %q, %v, outer %q", cut, first, version, ok, outer.Version())
+					}
+				}
+			}
+		})
+	}
+}
+
+// Count each signature once even when its four bytes arrive separately.
+func TestChunkMatcher_HeaderEdges(t *testing.T) {
+	data := []byte("PK\x03\x04PK\x03\x04")
+	m := NewChunkMatcher("entity", uint32(len(data)), nil)
+	m.TrackIdentity()
+	for i := len(data) - 1; i >= 0; i-- {
+		m.Add(uint32(i), data[i:i+1])
+	}
+	if got := m.localHeaders(); got != 2 {
+		t.Fatalf("counted %d headers, want 2", got)
 	}
 }

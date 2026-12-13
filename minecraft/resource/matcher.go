@@ -60,6 +60,7 @@ type ChunkMatcher struct {
 	// dir needs. The last one covers everything deeper.
 	work [4]int
 
+	headers           uint64 // complete local signatures within individual chunks
 	identity          *manifestIdentity
 	manifestDir       string
 	manifestDepth     int
@@ -79,19 +80,44 @@ type manifestIdentity struct {
 func (m *ChunkMatcher) TrackIdentity() { m.identity = &manifestIdentity{} }
 
 // Identity returns the root manifest's UUID and version after all chunks arrive with tracking enabled.
+// Extra local headers, including those inside a stored ZIP, leave the identity unresolved.
 func (m *ChunkMatcher) Identity() (uuid.UUID, string, bool) {
-	if m.identity == nil || m.missing != 0 || m.manifestAmbiguous || m.identity.id == uuid.Nil || !m.ended() {
+	if m.identity == nil || m.missing != 0 || m.manifestAmbiguous || m.identity.id == uuid.Nil {
+		return uuid.Nil, "", false
+	}
+	end := m.endRecord()
+	if end == nil || m.localHeaders() != uint64(end.entries) {
 		return uuid.Nil, "", false
 	}
 	return m.identity.id, m.identity.version, true
 }
 
+// Count split signatures in archive order, independently of which files the matcher could read.
+func (m *ChunkMatcher) localHeaders() uint64 {
+	count := m.headers
+	var edge [6]byte
+	for i := range m.chunks {
+		chunk := &m.chunks[i]
+		n := min(3, chunk.size)
+		copy(edge[3:], chunk.first[:n])
+		count += uint64(bytes.Count(edge[:3+n], localHeader))
+		if n == 3 {
+			copy(edge[:3], chunk.last[:])
+		} else {
+			copy(edge[:3], edge[n:n+3])
+		}
+	}
+	return count
+}
+
 type matcherChunk struct {
-	added bool
-	size  int
-	end   int    // end of the ZIP comment, relative to this chunk
-	head  []byte // the chunk's start, until the chunk before it is added
-	tail  []byte // the unfinished end of the chunk before it, until this one is added
+	added       bool
+	first, last [3]byte
+	entries     uint16 // entry count from the ZIP end record
+	size        int
+	end         int    // end of the ZIP comment, relative to this chunk
+	head        []byte // the chunk's start, until the chunk before it is added
+	tail        []byte // the unfinished end of the chunk before it, until this one is added
 }
 
 // ChunkMatcherSize returns the initial Held value, capped at math.MaxInt.
@@ -112,23 +138,23 @@ func NewChunkMatcher(dir string, count uint32, match func(data []byte) bool) *Ch
 // Matched reports whether a file matched. An ambiguous root, truncated archive or incomplete
 // search without a match leaves ok false.
 func (m *ChunkMatcher) Matched() (matched, ok bool) {
-	if m.manifestDepth == 0 || m.manifestAmbiguous || !m.ended() {
+	if m.manifestDepth == 0 || m.manifestAmbiguous || m.endRecord() == nil {
 		return false, false
 	}
 	_, matched = m.roots[strings.ToLower(m.manifestDir)]
 	return matched, matched || !m.incomplete
 }
 
-// ended reports whether an end record and its declared comment reach the end of the received bytes.
-func (m *ChunkMatcher) ended() bool {
+// The end record and its declared comment must reach the end of the received bytes.
+func (m *ChunkMatcher) endRecord() *matcherChunk {
 	size := 0
 	for i := len(m.chunks) - 1; i >= 0 && size <= endRecordSize+65535; i-- {
 		size += m.chunks[i].size
 		if m.chunks[i].end != 0 && m.chunks[i].end == size {
-			return true
+			return &m.chunks[i]
 		}
 	}
-	return false
+	return nil
 }
 
 // Missing returns how many chunks haven't been added.
@@ -145,6 +171,11 @@ func (m *ChunkMatcher) Add(index uint32, data []byte) {
 	chunk := &m.chunks[index]
 	chunk.added = true
 	chunk.size = len(data)
+	if m.identity != nil {
+		m.headers += uint64(bytes.Count(data, localHeader))
+		copy(chunk.first[:], data)
+		copy(chunk.last[:], data[max(0, len(data)-3):])
+	}
 	m.missing--
 
 	tail := m.search(chunk, data, len(data))
@@ -198,6 +229,7 @@ func (m *ChunkMatcher) search(chunk *matcherChunk, data []byte, limit int) (tail
 		stop := at + endRecordSize + int(binary.LittleEndian.Uint16(data[at+20:]))
 		if stop >= len(data) {
 			chunk.end = chunk.size - limit + stop
+			chunk.entries = binary.LittleEndian.Uint16(data[at+10:])
 			if stop == len(data) {
 				tail = nil
 				break
