@@ -458,6 +458,8 @@ func TestChunkMatcher_RootIdentity(t *testing.T) {
 		{"shallower last", []zipFile{nested, root}, "2.0.0"},
 		{"shallower first", []zipFile{root, nested}, "2.0.0"},
 		{"duplicate", []zipFile{root, root}, ""},
+		{"invalid duplicate last", []zipFile{root, {"manifest.json", "{", false, inHeader}}, ""},
+		{"invalid duplicate first", []zipFile{{"manifest.json", "{", false, inHeader}, root}, ""},
 		{"two roots", []zipFile{nested, {"other/manifest.json", testManifest, true, inHeader}}, ""},
 		{"missing version", []zipFile{nested, {"manifest.json", `{"header":{"uuid":"0b5b8f8e-5c5e-4c43-8f3e-0d2f6f5a1b01"}}`, true, inHeader}}, ""},
 		{"oversize", []zipFile{nested, {"manifest.json", testManifest + strings.Repeat(" ", maxMatcherFile), true, inHeader}}, ""},
@@ -471,6 +473,23 @@ func TestChunkMatcher_RootIdentity(t *testing.T) {
 				t.Fatalf("got %q, %v", version, ok)
 			}
 		})
+	}
+}
+
+// A duplicate root manifest too large to finish from the held head still makes the identity ambiguous.
+func TestChunkMatcher_UnfinishedDuplicateIdentity(t *testing.T) {
+	dup := zipFile{"manifest.json", testManifest + strings.Repeat(" ", 48<<10), true, inHeader}
+	data := zipArchive(zipFile{"manifest.json", testManifest, true, inHeader}, dup)
+	cut := bytes.LastIndex(data, localHeader) + 100
+	for _, first := range []uint32{0, 1} {
+		m := NewChunkMatcher("entity", 2, nil)
+		m.TrackIdentity()
+		chunks := [][]byte{data[:cut], data[cut:]}
+		m.Add(first, chunks[first])
+		m.Add(1-first, chunks[1-first])
+		if _, version, ok := m.Identity(); ok {
+			t.Fatalf("first %d: identified duplicate manifests as %q", first, version)
+		}
 	}
 }
 
