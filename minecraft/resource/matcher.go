@@ -42,8 +42,8 @@ var (
 // any order, such as through a proxy between a server and its client. It never holds the pack: it searches
 // each chunk for local file headers, and keeps only the edges that a file may cross.
 //
-// It can't read an archive whose local file headers are wrong, or a file that continues more than 32 KiB
-// into the next chunk.
+// It can't read an archive whose local file headers are wrong, or a file spanning three chunks. If the next
+// chunk arrives first, only its first 32 KiB are available to finish the file.
 type ChunkMatcher struct {
 	dir   string
 	match func(data []byte) bool
@@ -107,7 +107,9 @@ func (m *ChunkMatcher) Add(index uint32, data []byte) {
 	tail := m.search(data, len(data))
 	if index+1 < uint32(len(m.chunks)) {
 		if next := &m.chunks[index+1]; next.added {
-			m.search(append(bytes.Clone(tail), next.head...), len(tail))
+			if len(tail) != 0 {
+				m.search(append(bytes.Clone(tail), next.head...), len(tail))
+			}
 			m.held -= len(next.head)
 			next.head = nil
 		} else if len(tail) <= maxMatcherFile {
@@ -122,7 +124,7 @@ func (m *ChunkMatcher) Add(index uint32, data []byte) {
 		m.held += len(head)
 	} else if len(chunk.tail) > 0 {
 		m.held -= len(chunk.tail)
-		m.search(append(chunk.tail, head...), len(chunk.tail))
+		m.search(append(chunk.tail, data[:min(len(data), maxMatcherFile)]...), len(chunk.tail))
 		chunk.tail = nil
 	}
 }
@@ -134,7 +136,14 @@ func (m *ChunkMatcher) search(data []byte, limit int) (tail []byte) {
 	for at := 0; ; at++ {
 		i := bytes.Index(data[at:], localHeader)
 		if i < 0 || at+i >= limit {
-			return data[max(len(data)-len(localHeader)+1, 0):]
+			// Only a split signature can start a new record here.
+			for n := min(len(data), len(localHeader)-1); n > 0; n-- {
+				suffix := data[len(data)-n:]
+				if bytes.HasPrefix(localHeader, suffix) || bytes.HasPrefix(endRecord, suffix) {
+					return suffix
+				}
+			}
+			return nil
 		}
 		at += i
 		if m.readFile(data[at:]) != nil {
@@ -184,7 +193,7 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 	if *work >= maxMatcherWork {
 		return nil
 	}
-	content, err := readContent(data, start, work)
+	content, err := readContent(data, nameEnd, start, work)
 	if err != nil || content == nil || !m.match(content) {
 		return err
 	}
@@ -199,12 +208,12 @@ func (m *ChunkMatcher) readFile(data []byte) error {
 
 // readContent returns the content, starting at start, of the file whose local header starts data, or nil if
 // it can't be read. It adds what it read to work.
-func readContent(data []byte, start int, work *int) ([]byte, error) {
+func readContent(data []byte, nameEnd, start int, work *int) ([]byte, error) {
 	le := binary.LittleEndian
 	content := data[start:]
 	*work += matcherFileWork
-	switch method, size := le.Uint16(data[8:]), int64(le.Uint32(data[18:])); {
-	case method == 8:
+	switch le.Uint16(data[8:]) {
+	case 8:
 		// Deflated data marks its own end, so it needs no size.
 		compressed := bytes.NewReader(content[:min(len(content), maxMatcherFile)])
 		inflated, err := io.ReadAll(io.LimitReader(flate.NewReader(compressed), maxMatcherFile+1))
@@ -216,10 +225,23 @@ func readContent(data []byte, start int, work *int) ([]byte, error) {
 			return nil, nil
 		}
 		return inflated, nil
-	case method != 0 || size > maxMatcherFile:
+	case 0:
+	default:
 		return nil, nil
-	case le.Uint16(data[6:])&descriptorFlag == 0 || size > 0:
-		if int64(len(content)) < size {
+	}
+	size := uint64(le.Uint32(data[18:]))
+	descriptor := le.Uint16(data[6:])&descriptorFlag != 0
+	if size == 1<<32-1 {
+		size = storedZIP64Size(data[nameEnd:start])
+		if descriptor && size == 1<<32-1 {
+			size = 0
+		}
+	}
+	if size > maxMatcherFile {
+		return nil, nil
+	}
+	if !descriptor || size > 0 {
+		if uint64(len(content)) < size {
 			return nil, errUnfinished
 		}
 		*work += int(size)
@@ -231,6 +253,13 @@ func readContent(data []byte, start int, work *int) ([]byte, error) {
 		if next := content[at : at+len(localHeader)]; !bytes.Equal(next, localHeader) && !bytes.Equal(next, centralHeader) {
 			continue
 		}
+		if at >= 20 && le.Uint16(data[4:]) >= 45 {
+			// ZIP64 descriptors use two 64-bit sizes, even for small entries.
+			size := le.Uint64(content[at-16:])
+			if size == le.Uint64(content[at-8:]) && (size == uint64(at-20) || at >= 24 && size == uint64(at-24)) {
+				return content[:size], nil
+			}
+		}
 		switch size := int64(le.Uint32(content[at-8:])); size {
 		case int64(at) - 12, int64(at) - 16:
 			return content[:size], nil
@@ -240,4 +269,21 @@ func readContent(data []byte, start int, work *int) ([]byte, error) {
 		return nil, nil
 	}
 	return nil, errUnfinished
+}
+
+// Stored entries have equal sizes, so the first ZIP64 size suffices whichever field overflowed.
+func storedZIP64Size(extra []byte) uint64 {
+	le := binary.LittleEndian
+	for len(extra) >= 4 {
+		id, n := le.Uint16(extra), int(le.Uint16(extra[2:]))
+		extra = extra[4:]
+		if n > len(extra) {
+			break
+		}
+		if id == 1 && n >= 8 {
+			return le.Uint64(extra)
+		}
+		extra = extra[n:]
+	}
+	return 1<<32 - 1
 }

@@ -336,3 +336,43 @@ func TestReadFile_ArchiveSeparators(t *testing.T) {
 		})
 	}
 }
+
+// Small stored entries can carry ZIP64 sizes in a local extra field or a trailing descriptor.
+func TestChunkMatcher_StoredZIP64(t *testing.T) {
+	const name = "entity/a.json"
+	for _, layout := range []string{inHeader, inDescriptor, inBare} {
+		data := zipArchive(zipFile{name, "match", true, layout}, zipFile{"manifest.json", "{}", true, inHeader})
+		le := binary.LittleEndian
+		le.PutUint16(data[4:], 45)
+		start := localHeaderSize + len(name)
+		sizes := le.AppendUint64(le.AppendUint64(nil, 5), 5)
+		if layout == inHeader {
+			le.PutUint64(data[18:], ^uint64(0))
+			extra := append([]byte{1, 0, 16, 0}, sizes...)
+			le.PutUint16(data[28:], uint16(len(extra)))
+			data = slices.Insert(data, start, extra...)
+		} else {
+			at := bytes.Index(data[start:], localHeader) + start
+			data = slices.Replace(data, at-8, at, sizes...)
+		}
+		for size := start; size < start+45; size++ {
+			m := addChunks(t, data, size, rand.Perm, func(b []byte) bool { return string(b) == "match" })
+			if matched, ok := m.Matched(); !matched || !ok {
+				t.Errorf("ZIP64 %s, chunk size %d: matched %v, ok %v", layout, size, matched, ok)
+				break
+			}
+		}
+	}
+}
+
+// A streaming download can finish a file beyond the out-of-order prefix without retaining more bytes.
+func TestChunkMatcher_SequentialLongEntry(t *testing.T) {
+	const size = 128 << 10
+	body := strings.Repeat("x", 64<<10)
+	data := zipArchive(zipFile{"pad", strings.Repeat(" ", size-24<<10), true, inHeader},
+		zipFile{"entity/a.json", body, true, inHeader}, zipFile{"manifest.json", testManifest, true, inHeader})
+	m := addChunks(t, data, size, inOrder, func(b []byte) bool { return string(b) == body })
+	if matched, ok := m.Matched(); !matched || !ok {
+		t.Fatal("lost an in-order file across the download boundary")
+	}
+}
