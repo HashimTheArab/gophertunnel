@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -71,8 +72,10 @@ type matcherChunk struct {
 	tail  []byte // the unfinished end of the chunk before it, until this one is added
 }
 
-// ChunkMatcherSize returns the initial Held value for a pack of count chunks.
-func ChunkMatcherSize(count uint32) int { return int(count) * matcherChunkCost }
+// ChunkMatcherSize returns the initial Held value, capped at math.MaxInt.
+func ChunkMatcherSize(count uint32) int {
+	return int(min(uint64(count)*matcherChunkCost, math.MaxInt))
+}
 
 // NewChunkMatcher returns a ChunkMatcher for a pack of count chunks. It looks at the JSON files below dir, a
 // single directory name relative to the pack's manifest. Names match case-insensitively. match must not
@@ -146,9 +149,9 @@ func (m *ChunkMatcher) Add(index uint32, data []byte) {
 	}
 }
 
-// A second unfinished read cannot be retried once either edge is released.
+// Only an unfinished file makes a miss inconclusive. ZIP comments can contain partial end records.
 func (m *ChunkMatcher) join(chunk *matcherChunk, tail, head []byte) {
-	if len(m.search(chunk, append(tail, head...), len(tail))) != 0 {
+	if rest := m.search(chunk, append(tail, head...), len(tail)); bytes.HasPrefix(rest, localHeader) {
 		m.incomplete = true
 	}
 }
@@ -156,11 +159,24 @@ func (m *ChunkMatcher) join(chunk *matcherChunk, tail, head []byte) {
 // search reads the files whose header starts in data[:limit], and returns the part of data that may belong
 // to a file continuing after it.
 func (m *ChunkMatcher) search(chunk *matcherChunk, data []byte, limit int) (tail []byte) {
-	if at := bytes.LastIndex(data, endRecord); at >= 0 && at < limit {
+	// A ZIP comment can contain the end signature, including at the very end.
+	for end := min(len(data), limit+len(endRecord)-1); end >= len(endRecord); {
+		at := bytes.LastIndex(data[:end], endRecord)
+		if at < 0 {
+			break
+		}
+		end = at
 		if len(data)-at < endRecordSize {
 			tail = data[at:]
-		} else {
-			chunk.end = chunk.size - limit + at + endRecordSize + int(binary.LittleEndian.Uint16(data[at+20:]))
+			continue
+		}
+		stop := at + endRecordSize + int(binary.LittleEndian.Uint16(data[at+20:]))
+		if stop >= len(data) {
+			chunk.end = chunk.size - limit + stop
+			if stop == len(data) {
+				tail = nil
+				break
+			}
 		}
 	}
 	for at := 0; ; at++ {

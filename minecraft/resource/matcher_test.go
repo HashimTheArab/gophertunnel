@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"encoding/binary"
 	"hash/crc32"
+	"math"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -183,12 +184,13 @@ func TestChunkMatcher_PackRoot(t *testing.T) {
 // TestChunkMatcher_CutOffPack has an answer only once the archive's end passed, wherever it crosses chunks.
 func TestChunkMatcher_CutOffPack(t *testing.T) {
 	data := packArchive(t, map[string]string{"manifest.json": testManifest})
-	binary.LittleEndian.PutUint16(data[len(data)-2:], 4)
-	data = append(data, "note"...)
+	comment := "notePK\x05\x06"
+	binary.LittleEndian.PutUint16(data[len(data)-2:], uint16(len(comment)))
+	data = append(data, comment...)
 	for size := 4; size <= len(data); size++ {
-		for _, order := range []func(int) []int{rand.Perm, inOrder} {
+		for _, order := range [][2]int{{0, 1}, {1, 0}} {
 			m := NewChunkMatcher("entity", 2, nil)
-			for _, i := range order(2) {
+			for _, i := range order {
 				m.Add(uint32(i), [][]byte{data[:size], data[size:]}[i])
 			}
 			if _, ok := m.Matched(); !ok {
@@ -407,5 +409,12 @@ func TestChunkMatcher_UnreadableCandidate(t *testing.T) {
 	m := addChunks(t, data, len(data), inOrder, func([]byte) bool { return true })
 	if _, ok := m.Matched(); ok {
 		t.Fatal("an oversized file produced a cacheable negative")
+	}
+}
+
+func TestChunkMatcherSizeLargeCount(t *testing.T) {
+	const count = 1 << 27
+	if got, want := ChunkMatcherSize(count), int(min(uint64(count)*matcherChunkCost, math.MaxInt)); got != want {
+		t.Fatalf("size = %d, want %d", got, want)
 	}
 }
