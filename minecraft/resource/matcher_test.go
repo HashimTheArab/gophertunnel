@@ -493,6 +493,8 @@ func TestChunkMatcher_EmbeddedManifest(t *testing.T) {
 		{"outer", "manifest.json", v2, "2.0.0"},
 		{"embedded", "pack/backup.zip", string(inner), ""},
 		{"local record only", "pack/data.bin", string(inner[:bytes.Index(inner, centralHeader)]), ""},
+		{"dot segments", "misc/../manifest.json", v2, ""},
+		{"trailing dot", "manifest.json/.", v2, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
