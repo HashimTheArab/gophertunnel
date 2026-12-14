@@ -148,6 +148,7 @@ func ReadRaw(r interface {
 
 // Skip validates and consumes the next NBT value without materialising it.
 func (d *Decoder) Skip() error {
+	d.depth = 0
 	t, _, err := d.tag()
 	if err != nil {
 		return err

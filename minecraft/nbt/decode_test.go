@@ -16,26 +16,45 @@ func TestDecode_RejectsNestedListsPastDepthLimit(t *testing.T) {
 	}
 	raw = append(raw, byte(tagByte), 0x00, byte(tagEnd))
 
-	stream := bytes.NewBuffer(raw)
-	d := NewDecoderWithEncoding(stream, NetworkLittleEndian)
-	var v map[string]any
-	err := d.Decode(&v)
-	var depthErr MaximumDepthReachedError
-	if !errors.As(err, &depthErr) {
-		t.Fatalf("Decode() error = %v, want MaximumDepthReachedError", err)
-	}
-
 	next, err := MarshalEncoding(map[string]any{"y": byte(1)}, NetworkLittleEndian)
 	if err != nil {
 		t.Fatalf("MarshalEncoding() error = %v", err)
 	}
-	stream.Reset()
-	stream.Write(next)
-	if err := d.Decode(&v); err != nil {
-		t.Fatalf("Decode() of the next record error = %v", err)
-	}
-	if v["y"] != byte(1) {
-		t.Fatalf("next record = %v, want y=1", v)
+
+	for _, test := range []struct {
+		name string
+		read func(d *Decoder) error
+	}{
+		{name: "Decode", read: func(d *Decoder) error {
+			var v map[string]any
+			if err := d.Decode(&v); err != nil {
+				return err
+			}
+			if v["y"] != byte(1) {
+				return fmt.Errorf("next record = %v, want y=1", v)
+			}
+			return nil
+		}},
+		{name: "Skip", read: func(d *Decoder) error { return d.Skip() }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			stream := bytes.NewBuffer(append([]byte(nil), raw...))
+			d := NewDecoderWithEncoding(stream, NetworkLittleEndian)
+			var v map[string]any
+			err := d.Decode(&v)
+			var depthErr MaximumDepthReachedError
+			if !errors.As(err, &depthErr) {
+				t.Fatalf("Decode() error = %v, want MaximumDepthReachedError", err)
+			}
+
+			stream.Reset()
+			stream.Write(next)
+			if err := test.read(d); err != nil {
+				t.Fatalf("%s() of the next record error = %v", test.name, err)
+			}
+		})
 	}
 }
 
@@ -46,10 +65,24 @@ func TestEncode_RejectsNestedListsPastDepthLimit(t *testing.T) {
 	for range maximumNestingDepth {
 		list = []any{list}
 	}
-	_, err := MarshalEncoding(map[string]any{"x": list}, NetworkLittleEndian)
+	var buf bytes.Buffer
+	e := NewEncoderWithEncoding(&buf, NetworkLittleEndian)
+	err := e.Encode(map[string]any{"x": list})
 	var depthErr MaximumDepthReachedError
 	if !errors.As(err, &depthErr) {
-		t.Fatalf("MarshalEncoding() error = %v, want MaximumDepthReachedError", err)
+		t.Fatalf("Encode() error = %v, want MaximumDepthReachedError", err)
+	}
+
+	buf.Reset()
+	if err := e.Encode(map[string]any{"y": byte(1)}); err != nil {
+		t.Fatalf("Encode() of the next record error = %v", err)
+	}
+	var v map[string]any
+	if err := UnmarshalEncoding(buf.Bytes(), &v, NetworkLittleEndian); err != nil {
+		t.Fatalf("UnmarshalEncoding() error = %v", err)
+	}
+	if v["y"] != byte(1) {
+		t.Fatalf("next record = %v, want y=1", v)
 	}
 }
 
