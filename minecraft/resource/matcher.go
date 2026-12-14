@@ -22,13 +22,15 @@ const (
 	maxMatcherFile = 256 << 10
 	// maxMatcherName and maxMatcherExtra bound a file's name and extra header fields.
 	maxMatcherName, maxMatcherExtra = 1 << 10, 4 << 10
-	// matcherChunkCost is the most memory a chunk takes besides the bytes held for it.
+	// matcherChunkCost includes space for one ZIP end record per chunk.
 	matcherChunkCost = 96
 	// maxMatcherWork bounds the bytes a ChunkMatcher reads and inflates from the files at one depth, each
 	// counting as at least matcherFileWork.
 	maxMatcherWork, matcherFileWork = 32 << 20, 1 << 10
 	// maxMatcherRoots bounds the matches kept until the manifest is known.
 	maxMatcherRoots = 16
+	// maxMatcherEnds bounds the ZIP end-record candidates kept per chunk.
+	maxMatcherEnds = 8
 
 	localHeaderSize = 30
 	endRecordSize   = 22
@@ -113,11 +115,15 @@ func (m *ChunkMatcher) localHeaders() uint64 {
 type matcherChunk struct {
 	added       bool
 	first, last [3]byte
-	entries     uint16 // entry count from the ZIP end record
 	size        int
-	end         int    // end of the ZIP comment, relative to this chunk
+	ends        []matcherEnd
 	head        []byte // the chunk's start, until the chunk before it is added
 	tail        []byte // the unfinished end of the chunk before it, until this one is added
+}
+
+type matcherEnd struct {
+	after   uint32 // bytes from the chunk boundary to the end of the ZIP comment
+	entries uint16
 }
 
 // ChunkMatcherSize returns the initial Held value, capped at math.MaxInt.
@@ -146,13 +152,16 @@ func (m *ChunkMatcher) Matched() (matched, ok bool) {
 }
 
 // The end record and its declared comment must reach the end of the received bytes.
-func (m *ChunkMatcher) endRecord() *matcherChunk {
+func (m *ChunkMatcher) endRecord() *matcherEnd {
 	size := 0
 	for i := len(m.chunks) - 1; i >= 0 && size <= endRecordSize+65535; i-- {
-		size += m.chunks[i].size
-		if m.chunks[i].end != 0 && m.chunks[i].end == size {
-			return &m.chunks[i]
+		chunk := &m.chunks[i]
+		for j, end := range chunk.ends {
+			if int(end.after) == size {
+				return &chunk.ends[j]
+			}
 		}
+		size += chunk.size
 	}
 	return nil
 }
@@ -216,9 +225,10 @@ func (m *ChunkMatcher) join(chunk *matcherChunk, tail, head []byte) {
 // to a file continuing after it.
 func (m *ChunkMatcher) search(chunk *matcherChunk, data []byte, limit int) (tail []byte) {
 	// A ZIP comment can contain the end signature, including at the very end.
-	for end := min(len(data), limit+len(endRecord)-1); end >= len(endRecord); {
+	for end := min(len(data), limit+len(endRecord)-1); end >= len(endRecord) && len(chunk.ends) < maxMatcherEnds; {
 		at := bytes.LastIndex(data[:end], endRecord)
-		if at < 0 {
+		// A join only needs records whose fixed header crossed the boundary.
+		if at < 0 || limit < len(data) && at+endRecordSize <= limit {
 			break
 		}
 		end = at
@@ -228,12 +238,10 @@ func (m *ChunkMatcher) search(chunk *matcherChunk, data []byte, limit int) (tail
 		}
 		stop := at + endRecordSize + int(binary.LittleEndian.Uint16(data[at+20:]))
 		if stop >= len(data) {
-			chunk.end = chunk.size - limit + stop
-			chunk.entries = binary.LittleEndian.Uint16(data[at+10:])
-			if stop == len(data) {
-				tail = nil
-				break
-			}
+			// Later chunks can arrive out of order, so any of these lengths may be right.
+			old := max(1, cap(chunk.ends))
+			chunk.ends = append(chunk.ends, matcherEnd{uint32(stop - limit), binary.LittleEndian.Uint16(data[at+10:])})
+			m.held += (cap(chunk.ends) - old) * 8
 		}
 	}
 	for at := 0; ; at++ {

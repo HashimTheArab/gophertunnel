@@ -210,6 +210,42 @@ func TestChunkMatcher_CutOffPack(t *testing.T) {
 	}
 }
 
+// Only the real end record reaches the end of the archive in either chunk order.
+func TestChunkMatcher_EndRecordSignatures(t *testing.T) {
+	fake := make([]byte, endRecordSize)
+	copy(fake, endRecord)
+	binary.LittleEndian.PutUint16(fake[20:], 0xffff)
+	for _, tc := range []struct {
+		name, payload, comment string
+	}{
+		{"payload", string(fake), "a comment"},
+		{"comment", "", string(fake) + "more"},
+		{"chunk end", "", string(fake[:20]) + "\x00\x00more"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipArchive(zipFile{"manifest.json", testManifest, true, inHeader},
+				zipFile{"data.bin", tc.payload, true, inHeader})
+			binary.LittleEndian.PutUint16(data[len(data)-2:], uint16(len(tc.comment)))
+			start := len(data) - endRecordSize
+			data = append(data, tc.comment...)
+			for cut := start; cut <= len(data); cut++ {
+				chunks := [][]byte{data[:cut], data[cut:]}
+				for _, first := range []uint32{0, 1} {
+					m := NewChunkMatcher("entity", 2, nil)
+					m.TrackIdentity()
+					m.Add(first, chunks[first])
+					m.Add(1-first, chunks[1-first])
+					_, ok := m.Matched()
+					_, version, identified := m.Identity()
+					if !ok || !identified || version != "1.0.0" {
+						t.Errorf("cut %d, first %d: resolved %v, identified %v, version %q", cut-start, first, ok, identified, version)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestChunkMatcher_HoldsLittle keeps a large or hostile pack from growing the matcher.
 func TestChunkMatcher_HoldsLittle(t *testing.T) {
 	const size, count = 100 << 10, 300
@@ -241,6 +277,18 @@ func TestChunkMatcher_HoldsLittle(t *testing.T) {
 	addChunks(t, hostile, 1<<20, inOrder, func([]byte) bool { read++; return false })
 	if read != 0 {
 		t.Fatal("kept reading files past the work limit")
+	}
+
+	// Hostile fake end-record signatures must stay bounded per chunk and be reflected in Held.
+	fakeEndChunk := bytes.Repeat([]byte("PK\x05\x06\xff\xff\xff\xff"), size/8)
+	m = NewChunkMatcher("entity", count, nil)
+	for i := uint32(0); i < count; i++ {
+		m.Add(i, fakeEndChunk)
+	}
+	baseHeld := count * matcherChunkCost
+	maxHeld := baseHeld + count*(maxMatcherEnds-1)*8
+	if m.Held() <= baseHeld || m.Held() > maxHeld {
+		t.Fatalf("held %d bytes on fake end records, want (%d, %d]", m.Held(), baseHeld, maxHeld)
 	}
 }
 
