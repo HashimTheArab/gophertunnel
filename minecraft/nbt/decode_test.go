@@ -1,6 +1,7 @@
 package nbt
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"testing"
@@ -15,11 +16,29 @@ func TestDecode_RejectsNestedListsPastDepthLimit(t *testing.T) {
 	}
 	raw = append(raw, byte(tagByte), 0x00, byte(tagEnd))
 
+	d := NewDecoderWithEncoding(bytes.NewReader(raw), NetworkLittleEndian)
 	var v map[string]any
-	err := UnmarshalEncoding(raw, &v, NetworkLittleEndian)
+	err := d.Decode(&v)
 	var depthErr MaximumDepthReachedError
 	if !errors.As(err, &depthErr) {
-		t.Fatalf("UnmarshalEncoding() error = %v, want MaximumDepthReachedError", err)
+		t.Fatalf("Decode() error = %v, want MaximumDepthReachedError", err)
+	}
+	if d.depth != 0 {
+		t.Fatalf("depth after a rejected record = %d, want 0", d.depth)
+	}
+}
+
+func TestEncode_RejectsNestedListsPastDepthLimit(t *testing.T) {
+	t.Parallel()
+
+	var list any = []byte{}
+	for range maximumNestingDepth {
+		list = []any{list}
+	}
+	_, err := MarshalEncoding(map[string]any{"x": list}, NetworkLittleEndian)
+	var depthErr MaximumDepthReachedError
+	if !errors.As(err, &depthErr) {
+		t.Fatalf("MarshalEncoding() error = %v, want MaximumDepthReachedError", err)
 	}
 }
 

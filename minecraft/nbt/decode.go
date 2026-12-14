@@ -49,6 +49,7 @@ func (d *Decoder) Decode(v any) error {
 	if val.Kind() != reflect.Pointer {
 		return NonPointerTypeError{ActualType: val.Type()}
 	}
+	depth := d.depth
 	tagType, tagName, err := d.tag()
 	if err != nil {
 		return err
@@ -72,7 +73,11 @@ func (d *Decoder) Decode(v any) error {
 		}
 		return nil
 	}
-	return d.unmarshalTag(val.Elem(), tagType, tagName)
+	if err := d.unmarshalTag(val.Elem(), tagType, tagName); err != nil {
+		d.depth = depth
+		return err
+	}
+	return nil
 }
 
 // Unmarshal decodes a slice of NBT data into a pointer to a Go values passed. Marshal will use the

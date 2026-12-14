@@ -201,6 +201,9 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 		return e.Encoding.WriteString(e.w, val.String())
 
 	case reflect.Slice:
+		if e.depth >= maximumNestingDepth {
+			return MaximumDepthReachedError{}
+		}
 		e.depth++
 		elemType := val.Type().Elem()
 		if elemType.Kind() == reflect.Interface {
