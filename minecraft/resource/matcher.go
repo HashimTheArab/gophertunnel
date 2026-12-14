@@ -29,6 +29,8 @@ const (
 	maxMatcherWork, matcherFileWork = 32 << 20, 1 << 10
 	// maxMatcherRoots bounds the matches kept until the manifest is known.
 	maxMatcherRoots = 16
+	// maxMatcherEnds bounds the ZIP end-record candidates kept per chunk.
+	maxMatcherEnds = 8
 
 	localHeaderSize = 30
 	endRecordSize   = 22
@@ -223,7 +225,7 @@ func (m *ChunkMatcher) join(chunk *matcherChunk, tail, head []byte) {
 // to a file continuing after it.
 func (m *ChunkMatcher) search(chunk *matcherChunk, data []byte, limit int) (tail []byte) {
 	// A ZIP comment can contain the end signature, including at the very end.
-	for end := min(len(data), limit+len(endRecord)-1); end >= len(endRecord); {
+	for end := min(len(data), limit+len(endRecord)-1); end >= len(endRecord) && len(chunk.ends) < maxMatcherEnds; {
 		at := bytes.LastIndex(data[:end], endRecord)
 		// A join only needs records whose fixed header crossed the boundary.
 		if at < 0 || limit < len(data) && at+endRecordSize <= limit {

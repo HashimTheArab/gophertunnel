@@ -278,6 +278,18 @@ func TestChunkMatcher_HoldsLittle(t *testing.T) {
 	if read != 0 {
 		t.Fatal("kept reading files past the work limit")
 	}
+
+	// Hostile fake end-record signatures must stay bounded per chunk and be reflected in Held.
+	fakeEndChunk := bytes.Repeat([]byte("PK\x05\x06\xff\xff\xff\xff"), size/8)
+	m = NewChunkMatcher("entity", count, nil)
+	for i := uint32(0); i < count; i++ {
+		m.Add(i, fakeEndChunk)
+	}
+	baseHeld := count * matcherChunkCost
+	maxHeld := baseHeld + count*(maxMatcherEnds-1)*8
+	if m.Held() <= baseHeld || m.Held() > maxHeld {
+		t.Fatalf("held %d bytes on fake end records, want (%d, %d]", m.Held(), baseHeld, maxHeld)
+	}
 }
 
 // TestChunkMatcher_HeldCountsTinyChunks keeps a server from filling memory with chunks of almost no data.
