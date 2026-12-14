@@ -16,15 +16,26 @@ func TestDecode_RejectsNestedListsPastDepthLimit(t *testing.T) {
 	}
 	raw = append(raw, byte(tagByte), 0x00, byte(tagEnd))
 
-	d := NewDecoderWithEncoding(bytes.NewReader(raw), NetworkLittleEndian)
+	stream := bytes.NewBuffer(raw)
+	d := NewDecoderWithEncoding(stream, NetworkLittleEndian)
 	var v map[string]any
 	err := d.Decode(&v)
 	var depthErr MaximumDepthReachedError
 	if !errors.As(err, &depthErr) {
 		t.Fatalf("Decode() error = %v, want MaximumDepthReachedError", err)
 	}
-	if d.depth != 0 {
-		t.Fatalf("depth after a rejected record = %d, want 0", d.depth)
+
+	next, err := MarshalEncoding(map[string]any{"y": byte(1)}, NetworkLittleEndian)
+	if err != nil {
+		t.Fatalf("MarshalEncoding() error = %v", err)
+	}
+	stream.Reset()
+	stream.Write(next)
+	if err := d.Decode(&v); err != nil {
+		t.Fatalf("Decode() of the next record error = %v", err)
+	}
+	if v["y"] != byte(1) {
+		t.Fatalf("next record = %v, want y=1", v)
 	}
 }
 
