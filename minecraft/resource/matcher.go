@@ -52,8 +52,7 @@ var (
 // It can't read an archive whose local file headers are wrong, or a file spanning three chunks. If the next
 // chunk arrives first, only its first 32 KiB are available to finish the file.
 type ChunkMatcher struct {
-	dir   string
-	match func(data []byte) bool
+	rules []MatchRule
 
 	chunks  []matcherChunk
 	missing uint32
@@ -67,8 +66,19 @@ type ChunkMatcher struct {
 	manifestDir       string
 	manifestDepth     int
 	manifestAmbiguous bool
-	incomplete        bool                // a candidate exceeded a scan limit
-	roots             map[string]struct{} // lower-case parents of the directories with a match
+	incomplete        bool                  // a candidate exceeded a scan limit
+	roots             []map[string]struct{} // per rule, lower-case parents of the directories with a match
+}
+
+// MatchRule is one question a ChunkMatcher answers about a pack: whether a file in Dir, a single directory
+// name relative to the pack's manifest, matches. Names match case-insensitively.
+type MatchRule struct {
+	Dir string
+	// Name, if set, matches a file directly in Dir by its base name. The file is never read, so it can be of
+	// any type and size.
+	Name func(base string) bool
+	// Content matches a JSON file below Dir by its content when Name is nil. It must not retain its argument.
+	Content func(data []byte) bool
 }
 
 type manifestIdentity struct {
@@ -135,19 +145,31 @@ func ChunkMatcherSize(count uint32) int {
 // single directory name relative to the pack's manifest. Names match case-insensitively. match must not
 // retain its argument. It allocates memory for every chunk, so callers must bound the count a server claims.
 func NewChunkMatcher(dir string, count uint32, match func(data []byte) bool) *ChunkMatcher {
+	return NewChunkRuleMatcher(count, MatchRule{Dir: dir, Content: match})
+}
+
+// NewChunkRuleMatcher returns a ChunkMatcher that answers every rule in one pass over a pack of count chunks.
+func NewChunkRuleMatcher(count uint32, rules ...MatchRule) *ChunkMatcher {
+	roots := make([]map[string]struct{}, len(rules))
+	for i := range roots {
+		roots[i] = map[string]struct{}{}
+	}
 	return &ChunkMatcher{
-		dir: dir, match: match, chunks: make([]matcherChunk, count), missing: count,
-		held: ChunkMatcherSize(count), roots: map[string]struct{}{},
+		rules: rules, chunks: make([]matcherChunk, count), missing: count,
+		held: ChunkMatcherSize(count), roots: roots,
 	}
 }
 
-// Matched reports whether a file matched. An ambiguous root, truncated archive or incomplete
-// search without a match leaves ok false.
-func (m *ChunkMatcher) Matched() (matched, ok bool) {
+// Matched reports whether a file matched the first rule. An ambiguous root, truncated archive or
+// incomplete search without a match leaves ok false.
+func (m *ChunkMatcher) Matched() (matched, ok bool) { return m.MatchedRule(0) }
+
+// MatchedRule reports, like Matched, whether a file matched the rule at index rule.
+func (m *ChunkMatcher) MatchedRule(rule int) (matched, ok bool) {
 	if m.manifestDepth == 0 || m.manifestAmbiguous || m.endRecord() == nil {
 		return false, false
 	}
-	_, matched = m.roots[strings.ToLower(m.manifestDir)]
+	_, matched = m.roots[rule][strings.ToLower(m.manifestDir)]
 	return matched, matched || !m.incomplete
 }
 
@@ -306,20 +328,46 @@ func (m *ChunkMatcher) readFile(data []byte, chunk *matcherChunk, offset int) er
 			}
 		}
 	}
-	if !strings.EqualFold(path.Ext(name), ".json") {
-		return nil
+	isJSON := strings.EqualFold(path.Ext(name), ".json")
+	for i, rule := range m.rules {
+		switch {
+		case rule.Name != nil:
+			m.matchName(i, segments)
+		case isJSON:
+			if err := m.matchContent(i, segments, data, nameEnd, start); err != nil {
+				return err
+			}
+		}
 	}
+	return nil
+}
+
+func (m *ChunkMatcher) matchName(rule int, segments []string) {
+	n := len(segments)
+	if n < 2 || !strings.EqualFold(segments[n-2], m.rules[rule].Dir) || !m.rules[rule].Name(segments[n-1]) {
+		return
+	}
+	root := strings.ToLower(path.Join(".", strings.Join(segments[:n-2], "/")))
+	if _, ok := m.roots[rule][root]; !ok && len(m.roots[rule]) == maxMatcherRoots {
+		m.incomplete = true
+		return
+	}
+	m.roots[rule][root] = struct{}{}
+}
+
+func (m *ChunkMatcher) matchContent(rule int, segments []string, data []byte, nameEnd, start int) error {
+	dir, roots := m.rules[rule].Dir, m.roots[rule]
 	dirs := segments[:len(segments)-1]
 	if m.manifestDepth > 0 {
 		// The pack's root is never deeper than a manifest.
 		dirs = dirs[:min(len(dirs), m.manifestDepth)]
 	}
-	depth := slices.IndexFunc(dirs, func(dir string) bool { return strings.EqualFold(dir, m.dir) })
+	depth := slices.IndexFunc(dirs, func(d string) bool { return strings.EqualFold(d, dir) })
 	if depth < 0 {
 		return nil
 	}
 	work := &m.work[min(depth, len(m.work)-1)]
-	if *work >= maxMatcherWork || len(m.roots) == maxMatcherRoots {
+	if *work >= maxMatcherWork || len(roots) == maxMatcherRoots {
 		m.incomplete = true
 		return nil
 	}
@@ -328,13 +376,13 @@ func (m *ChunkMatcher) readFile(data []byte, chunk *matcherChunk, offset int) er
 		m.incomplete = m.incomplete || err == nil
 		return err
 	}
-	if !m.match(content) {
+	if !m.rules[rule].Content(content) {
 		return nil
 	}
 	// The pack's folder may have dir's name too, so each one may be below the root.
-	for i := depth; i < len(dirs) && len(m.roots) < maxMatcherRoots; i++ {
-		if strings.EqualFold(dirs[i], m.dir) {
-			m.roots[strings.ToLower(path.Join(".", strings.Join(dirs[:i], "/")))] = struct{}{}
+	for i := depth; i < len(dirs) && len(roots) < maxMatcherRoots; i++ {
+		if strings.EqualFold(dirs[i], dir) {
+			roots[strings.ToLower(path.Join(".", strings.Join(dirs[:i], "/")))] = struct{}{}
 		}
 	}
 	return nil

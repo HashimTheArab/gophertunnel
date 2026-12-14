@@ -615,3 +615,55 @@ func TestChunkMatcher_HeaderEdges(t *testing.T) {
 		t.Fatalf("counted %d headers, want 2", got)
 	}
 }
+
+// TestChunkRuleMatcher_Names matches a file by name only directly in the directory beside the pack's
+// manifest, without reading it, in the same pass as a content rule.
+func TestChunkRuleMatcher_Names(t *testing.T) {
+	page := strings.Repeat("\x89PNG", 5000)
+	for _, tt := range []struct {
+		name             string
+		files            []string
+		want, entity, ok bool
+	}{
+		{"root", []string{"font/glyph_E3.png", "manifest.json"}, true, false, true},
+		{"pack folder", []string{"My Pack/FONT/glyph_e3.png", "my pack/manifest.json"}, true, false, true},
+		{"Windows separators", []string{`Pack\font\glyph_E3.png`, `Pack\manifest.json`}, true, false, true},
+		{"other name", []string{"font/glyph_E5.png", "manifest.json"}, false, false, true},
+		{"deeper file", []string{"font/old/glyph_E3.png", "manifest.json"}, false, false, true},
+		{"other folder", []string{"textures/font/glyph_E3.png", "manifest.json"}, false, false, true},
+		{"both rules", []string{"entity/a.json", "font/glyph_E3.png", "manifest.json"}, true, true, true},
+		{"subpack", []string{"manifest.json", "subpacks/low/font/glyph_E3.png"}, false, false, true},
+		{"no manifest", []string{"font/glyph_E3.png"}, false, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var files []zipFile
+			for _, name := range tt.files {
+				content := "{}"
+				if strings.HasSuffix(name, ".png") {
+					content = page
+				}
+				files = append(files, zipFile{name, content, true, inDescriptor})
+			}
+			data := zipArchive(files...)
+			for _, size := range []int{100, 333, 4096, len(data)} {
+				chunks := slices.Collect(slices.Chunk(data, size))
+				m := NewChunkRuleMatcher(uint32(len(chunks)),
+					MatchRule{Dir: "entity", Content: func([]byte) bool { return true }},
+					MatchRule{Dir: "font", Name: func(base string) bool { return strings.EqualFold(base, "glyph_E3.png") }},
+				)
+				for _, i := range rand.Perm(len(chunks)) {
+					m.Add(uint32(i), chunks[i])
+				}
+				if matched, ok := m.MatchedRule(1); matched != tt.want || ok != tt.ok {
+					t.Fatalf("chunks of %d: matched %v, %v, want %v, %v", size, matched, ok, tt.want, tt.ok)
+				}
+				if matched, ok := m.Matched(); matched != tt.entity || ok != tt.ok {
+					t.Fatalf("chunks of %d: entity rule matched %v, %v, want %v, %v", size, matched, ok, tt.entity, tt.ok)
+				}
+				if m.Held() != len(chunks)*matcherChunkCost {
+					t.Fatalf("chunks of %d: held %d after the last chunk", size, m.Held())
+				}
+			}
+		})
+	}
+}
