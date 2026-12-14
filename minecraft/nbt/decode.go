@@ -49,6 +49,7 @@ func (d *Decoder) Decode(v any) error {
 	if val.Kind() != reflect.Pointer {
 		return NonPointerTypeError{ActualType: val.Type()}
 	}
+	d.depth = 0
 	tagType, tagName, err := d.tag()
 	if err != nil {
 		return err
@@ -324,6 +325,9 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		val.Set(value)
 
 	case tagSlice:
+		if d.depth >= maximumNestingDepth {
+			return MaximumDepthReachedError{}
+		}
 		d.depth++
 		listTypeByte, err := d.r.ReadByte()
 		if err != nil {
@@ -416,8 +420,8 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 				}
 			}
 			val.Set(v)
-			d.depth--
 		}
+		d.depth--
 
 	case tagStruct:
 		d.depth++

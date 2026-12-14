@@ -48,6 +48,7 @@ func NewEncoderWithEncoding(w io.Writer, encoding Encoding) *Encoder {
 // Encode encodes an object to NBT and writes it to the NBT output stream of the encoder. See the Marshal
 // docs for the conversion from Go types to NBT tags and special struct tags.
 func (e *Encoder) Encode(v any) error {
+	e.depth = 0
 	val := reflect.ValueOf(v)
 	return e.marshal(val, "")
 }
@@ -201,6 +202,9 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 		return e.Encoding.WriteString(e.w, val.String())
 
 	case reflect.Slice:
+		if e.depth >= maximumNestingDepth {
+			return MaximumDepthReachedError{}
+		}
 		e.depth++
 		elemType := val.Type().Elem()
 		if elemType.Kind() == reflect.Interface {
