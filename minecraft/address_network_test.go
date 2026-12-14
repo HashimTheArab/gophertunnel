@@ -1162,6 +1162,100 @@ func TestNetherNetHTTPProbesTheAddressWithoutURL(t *testing.T) {
 	}
 }
 
+// A warm dial still sends the new client's GET, without racing the other ports.
+func TestNetherNetHTTPRevalidatesEndpoint(t *testing.T) {
+	t.Parallel()
+	var https atomic.Int32
+	var ids []string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme == "https" {
+			https.Add(1)
+			return nil, errors.New("no TLS")
+		}
+		ids = append(ids, r.URL.Query().Get("id"))
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}
+	network := NetherNetHTTP{HTTPClient: client, Probes: &ProbeCache{}}
+	const address = "example.com:19133"
+	for i := range 2 {
+		selected, err := network.resolve(t.Context(), address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if selected.URL != "http://"+address || len(ids) != i+1 || ids[i] != selected.probeClient.NetworkID() {
+			t.Fatalf("probe %d: URL %q, IDs %v", i, selected.URL, ids)
+		}
+	}
+	if ids[0] == ids[1] || https.Load() != 1 {
+		t.Fatalf("probe IDs %v, HTTPS requests %d", ids, https.Load())
+	}
+}
+
+func TestNetherNetHTTPForgetsOnlyFailedEndpoints(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answerStatus(w) }))
+	t.Cleanup(server.Close)
+	address := server.Listener.Addr().String()
+	host, port := splitServerAddress(address)
+	cache := &ProbeCache{}
+	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
+	stale := cache.store(key, "http://"+closedTCPAddress(t), true)
+	network := NetherNetHTTP{Probes: cache}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := network.DialContext(cancelled, address); !errors.Is(err, context.Canceled) || cache.lookup(key) != stale {
+		t.Fatalf("cancelled probe: %v, entry %v", err, cache.lookup(key))
+	}
+	if _, err := network.Select(t.Context(), address); !errors.Is(err, ErrNoNetherNetEndpoint) || cache.lookup(key) != nil {
+		t.Fatalf("stale probe: %v, entry %v", err, cache.lookup(key))
+	}
+	selected, err := network.resolve(t.Context(), address)
+	if err != nil || selected.URL != server.URL || cache.lookup(key) == nil {
+		t.Fatalf("new endpoint: %q, %v", selected.URL, err)
+	}
+	_, err = selected.dial(t.Context(), address, func(NetherNet, string) (net.Conn, error) { return nil, io.EOF })
+	if !errors.Is(err, io.EOF) || cache.lookup(key) != nil {
+		t.Fatalf("failed dial: %v, entry %v", err, cache.lookup(key))
+	}
+	legacy := cache.store(key, "", false)
+	if _, err := network.Select(t.Context(), address); err != nil || cache.lookup(key) != legacy {
+		t.Fatalf("probe past RakNet: %v, entry %v", err, cache.lookup(key))
+	}
+}
+
+func TestNetherNetHTTPFailedProbeKeepsCause(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("address denied")
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, cause })}
+	cache := &ProbeCache{}
+	_, err := (NetherNetHTTP{Probes: cache, HTTPClient: client}).Select(t.Context(), "example.com:19133")
+	if !errors.Is(err, cause) || !errors.Is(err, ErrNoNetherNetEndpoint) || len(cache.entries) != 0 {
+		t.Fatalf("failed probe: %v, cache %v", err, cache.entries)
+	}
+}
+
+// Two cold probes may finish in either order and fail their dials independently.
+func TestProbeCacheLateResultKeepsConcurrentAnswer(t *testing.T) {
+	t.Parallel()
+	cache := &ProbeCache{}
+	key := probeKey{host: "example.com", port: 19132}
+	first := cache.store(key, "https://example.com", true)
+	late := probeChoice{cache: cache, key: key, entry: cache.store(key, "http://example.com:19132", true)}
+	late.forgetAfter(io.EOF)
+	if cache.lookup(key) != first {
+		t.Fatal("a late probe displaced the other dial's answer")
+	}
+	first.expires = time.Now().Add(-time.Second)
+	if cache.lookup(key) != nil {
+		t.Fatal("expired endpoint was reused")
+	}
+	next := cache.store(key, "https://example.com:19132", true)
+	probeChoice{cache: cache, key: key, entry: first}.forgetAfter(io.EOF)
+	if cache.lookup(key) != next {
+		t.Fatal("an expired dial dropped its replacement")
+	}
+}
+
 // When nothing answers the probe the dial fails, even with RakNet on the port.
 func TestNetherNetHTTPNeverFallsBackToRakNet(t *testing.T) {
 	t.Parallel()
