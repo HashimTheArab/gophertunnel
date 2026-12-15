@@ -70,6 +70,36 @@ func TestItemEntrySlotCapabilities(t *testing.T) {
 	}
 }
 
+func TestItemEntryMaxStackSize(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		components map[string]any
+		want       int
+	}{
+		{"absent", nil, 0},
+		{"wearable default", map[string]any{"item_properties": map[string]any{"max_stack_size": int32(1)}}, 1},
+		{"legacy", map[string]any{"minecraft:max_stack_size": int32(16)}, 16},
+		{"wrapped", map[string]any{"minecraft:max_stack_size": map[string]any{"value": int32(64)}}, 64},
+		{"resolved property wins", map[string]any{
+			"item_properties":          map[string]any{"max_stack_size": int32(16)},
+			"minecraft:max_stack_size": map[string]any{"value": int32(1)},
+		}, 16},
+		{"invalid property", map[string]any{
+			"item_properties":          map[string]any{"max_stack_size": int32(-1)},
+			"minecraft:max_stack_size": int32(16),
+		}, 16},
+		{"too large", map[string]any{"minecraft:max_stack_size": int32(65)}, 0},
+		{"wrong type", map[string]any{"minecraft:max_stack_size": map[string]any{"value": "16"}}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := ItemEntry{Data: map[string]any{"components": test.components}}
+			if got := entry.MaxStackSize(); got != test.want {
+				t.Fatalf("MaxStackSize = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
 func TestItemEntryFoodUseDuration(t *testing.T) {
 	modifiers := func(duration any) map[string]any {
 		return map[string]any{
