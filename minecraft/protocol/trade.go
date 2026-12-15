@@ -63,6 +63,11 @@ type TradeOffer struct {
 	PriceMultiplierB float32
 }
 
+// SoldOut reports whether the supply is exhausted. Negative limits mean unlimited stock.
+func (offer TradeOffer) SoldOut() bool {
+	return offer.MaxUses >= 0 && offer.Uses >= offer.MaxUses
+}
+
 // DecodeTradeOffers decodes the network NBT offer compound in UpdateTrade.
 // Unknown offer and item fields are permitted; item NBT is retained intact.
 // Malformed fields fail the complete decode, rather than silently changing
@@ -104,7 +109,7 @@ func (offer *TradeOffer) decode(compound map[string]any) error {
 		tradeCounter(compound, "netId", &networkID),
 		tradeCounter(compound, "tier", &offer.Tier),
 		tradeCounter(compound, "uses", &offer.Uses),
-		tradeCounter(compound, "maxUses", &offer.MaxUses),
+		tradeOptional(compound, "maxUses", &offer.MaxUses),
 		tradeCounter(compound, "buyCountA", &offer.BaseCountA),
 		tradeCounter(compound, "buyCountB", &offer.BaseCountB),
 		tradeOptional(compound, "demand", &offer.Demand),
