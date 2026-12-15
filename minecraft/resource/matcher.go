@@ -74,8 +74,8 @@ type ChunkMatcher struct {
 // name relative to the pack's manifest, matches. Names match case-insensitively.
 type MatchRule struct {
 	Dir string
-	// Name, if set, matches a file directly in Dir by its base name. The file is never read, so it can be of
-	// any type and size.
+	// Name, if set, matches a file directly in Dir, or in Dir of one of the pack's subpacks, by its base name.
+	// The file is never read, so it can be of any type and size.
 	Name func(base string) bool
 	// Content matches a JSON file below Dir by its content when Name is nil. It must not retain its argument.
 	Content func(data []byte) bool
@@ -347,7 +347,11 @@ func (m *ChunkMatcher) matchName(rule int, segments []string) {
 	if n < 2 || !strings.EqualFold(segments[n-2], m.rules[rule].Dir) || !m.rules[rule].Name(segments[n-1]) {
 		return
 	}
-	root := strings.ToLower(path.Join(".", strings.Join(segments[:n-2], "/")))
+	dirs := segments[:n-2]
+	if k := len(dirs); k >= 2 && strings.EqualFold(dirs[k-2], "subpacks") {
+		dirs = dirs[:k-2]
+	}
+	root := strings.ToLower(path.Join(".", strings.Join(dirs, "/")))
 	if _, ok := m.roots[rule][root]; !ok && len(m.roots[rule]) == maxMatcherRoots {
 		m.incomplete = true
 		return

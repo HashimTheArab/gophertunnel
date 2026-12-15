@@ -632,7 +632,9 @@ func TestChunkRuleMatcher_Names(t *testing.T) {
 		{"deeper file", []string{"font/old/glyph_E3.png", "manifest.json"}, false, false, true},
 		{"other folder", []string{"textures/font/glyph_E3.png", "manifest.json"}, false, false, true},
 		{"both rules", []string{"entity/a.json", "font/glyph_E3.png", "manifest.json"}, true, true, true},
-		{"subpack", []string{"manifest.json", "subpacks/low/font/glyph_E3.png"}, false, false, true},
+		{"subpack", []string{"manifest.json", "subpacks/low/font/glyph_E3.png"}, true, false, true},
+		{"pack folder subpack", []string{"pack/manifest.json", "pack/Subpacks/low/font/glyph_E3.png"}, true, false, true},
+		{"subpack's deeper file", []string{"manifest.json", "subpacks/low/font/old/glyph_E3.png"}, false, false, true},
 		{"no manifest", []string{"font/glyph_E3.png"}, false, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
