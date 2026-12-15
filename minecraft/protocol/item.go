@@ -219,7 +219,11 @@ func (x ItemEntry) MaxStackSize() int {
 		component = wrapped["value"]
 	}
 	for _, value := range [...]any{properties["max_stack_size"], component} {
-		if size, ok := value.(int32); ok && size >= 1 && size <= 64 {
+		size, _ := value.(int32)
+		if b, ok := value.(uint8); ok {
+			size = int32(b)
+		}
+		if size >= 1 && size <= 64 {
 			return int(size)
 		}
 	}

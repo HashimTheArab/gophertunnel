@@ -79,16 +79,17 @@ func TestItemEntryMaxStackSize(t *testing.T) {
 		{"absent", nil, 0},
 		{"wearable default", map[string]any{"item_properties": map[string]any{"max_stack_size": int32(1)}}, 1},
 		{"legacy", map[string]any{"minecraft:max_stack_size": int32(16)}, 16},
-		{"wrapped", map[string]any{"minecraft:max_stack_size": map[string]any{"value": int32(64)}}, 64},
+		{"wrapped", map[string]any{"minecraft:max_stack_size": map[string]any{"value": uint8(16)}}, 16},
 		{"resolved property wins", map[string]any{
 			"item_properties":          map[string]any{"max_stack_size": int32(16)},
-			"minecraft:max_stack_size": map[string]any{"value": int32(1)},
+			"minecraft:max_stack_size": map[string]any{"value": uint8(1)},
 		}, 16},
 		{"invalid property", map[string]any{
 			"item_properties":          map[string]any{"max_stack_size": int32(-1)},
 			"minecraft:max_stack_size": int32(16),
 		}, 16},
 		{"too large", map[string]any{"minecraft:max_stack_size": int32(65)}, 0},
+		{"wrapped too large", map[string]any{"minecraft:max_stack_size": map[string]any{"value": uint8(65)}}, 0},
 		{"wrong type", map[string]any{"minecraft:max_stack_size": map[string]any{"value": "16"}}, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
