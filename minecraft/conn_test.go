@@ -1330,6 +1330,46 @@ func TestAbortEndsCloseWaitingForTransportDrain(t *testing.T) {
 	}
 }
 
+func TestConn_WritePacketIfRejectsDuringCloseFlush(t *testing.T) {
+	client, peer := net.Pipe()
+	transport := &writeObservedConn{Conn: client, started: make(chan struct{})}
+	conn := newConn(transport, nil, slog.New(internal.DiscardHandler{}), DefaultProtocol, -1, false)
+	t.Cleanup(func() {
+		_ = peer.Close()
+		_ = client.Close()
+	})
+	if err := conn.WritePacket(testPacket(700)); err != nil {
+		t.Fatal(err)
+	}
+	queued := false
+	conn.SetQueueObserver(func(packet.Packet, bool) func() {
+		queued = true
+		return nil
+	})
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = conn.Close()
+	}()
+	select {
+	case <-transport.started:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not start flushing")
+	}
+	checked := false
+	accepted, err := conn.WritePacketIf(testPacket(701), func() bool {
+		checked = true
+		return true
+	})
+	_ = peer.Close()
+	<-closed
+
+	if accepted || !errors.Is(err, net.ErrClosed) || checked || queued {
+		t.Fatalf("guarded write during Close: accepted=%v, err=%v, checked=%v, queued=%v", accepted, err, checked, queued)
+	}
+}
+
 func TestAbortUnblocksInFlightWritesWithoutPanic(t *testing.T) {
 	operations := []struct {
 		name    string

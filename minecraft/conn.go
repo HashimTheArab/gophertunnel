@@ -746,7 +746,7 @@ func (conn *Conn) WritePacketIf(pk packet.Packet, admit func() bool) (bool, erro
 	}
 	conn.sendMu.Lock()
 	defer conn.sendMu.Unlock()
-	if conn.ctx.Err() != nil {
+	if conn.closedLocked() {
 		return false, conn.closeErr("write packet")
 	}
 
