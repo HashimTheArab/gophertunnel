@@ -726,6 +726,64 @@ func (conn *Conn) WritePacket(pk packet.Packet) error {
 	return conn.writePackets(buffered, false, pk)
 }
 
+// WritePacketIf marshals one logical packet for buffered sending, subject to any PacketHold. After any hold selector and all
+// outgoing wire callbacks run, admit decides whether to commit the write. PacketObserver and PacketFunc
+// see the attempted wire packets even if admit rejects them. The callbacks and admit run under the
+// packet write lock. They must be short and nonblocking and must not write to, flush, or Close the
+// connection, change its packet holds or write configuration, or wait for connection I/O.
+//
+// On an open connection, a false predicate returns false, nil without modifying the holds or pending
+// batch. Connection shutdown takes precedence and returns an error. Hold release notifications and the
+// admitted packet's queue and write observers run after admission. A nil admit is equivalent to
+// WritePacket, with true on success. True reports local admission even if conversion produces no wire packets.
+func (conn *Conn) WritePacketIf(pk packet.Packet, admit func() bool) (bool, error) {
+	if admit == nil {
+		err := conn.WritePacket(pk)
+		return err == nil, err
+	}
+	if conn.ctx == nil {
+		return false, net.ErrClosed
+	}
+	conn.sendMu.Lock()
+	defer conn.sendMu.Unlock()
+	if conn.ctx.Err() != nil {
+		return false, conn.closeErr("write packet")
+	}
+
+	decision := conn.selectLocked(pk, false)
+	var shieldID *int32
+	if registry, ok := pk.(*packet.ItemRegistry); ok {
+		if id, ok := ShieldRuntimeID(registry.Items); ok {
+			shieldID = &id
+		}
+	}
+	buf := internal.BufferPool.Get().(*bytes.Buffer)
+	defer putPacketBuffer(buf)
+	var first [1][]byte
+	staged := first[:0]
+	conn.encodePacketTo(buf, &staged, pk, shieldID)
+	if conn.ctx.Err() != nil {
+		return false, conn.closeErr("write packet")
+	}
+	accepted := admit()
+	if conn.ctx.Err() != nil {
+		return false, conn.closeErr("write packet")
+	}
+	if !accepted {
+		return false, nil
+	}
+
+	target := conn.packetWriteTarget(&conn.bufferedSend, decision)
+	if shieldID != nil {
+		conn.shieldID.Store(*shieldID)
+	}
+	if len(staged) != 0 {
+		*target = append(*target, staged...)
+		conn.observeQueuedPacket(pk, &conn.bufferedObservers, len(*target), decision == PacketHoldKeep)
+	}
+	return true, nil
+}
+
 // WritePacketSelectable writes pk as WritePacket does, and also shows it to a manual PacketHold whose
 // rule is SelectableOnly, which sees no other packets. A writer passing packets through for someone else
 // uses it to let a hold select among those packets alone.
@@ -802,52 +860,66 @@ func (conn *Conn) queuePackets(dst *[][]byte, observers *[]packetCompletion, sel
 // packet order cannot race.
 func (conn *Conn) encodePacketsTo(dst *[][]byte, observers *[]packetCompletion, selectable bool, pks ...packet.Packet) {
 	buf := internal.BufferPool.Get().(*bytes.Buffer)
-	defer func() {
-		// Reset the buffer, so we can return it to the buffer pool safely.
-		buf.Reset()
-		internal.BufferPool.Put(buf)
-	}()
+	defer putPacketBuffer(buf)
 
 	for _, pk := range pks {
 		decision := conn.selectLocked(pk, selectable)
-		if decision == PacketHoldRelease {
-			// What the hold keeps joins the pending batch before pk is queued.
-			conn.releaseHeldLocked()
-		}
-		held := decision == PacketHoldKeep
-		target := dst
-		if held {
-			conn.holds.scratch = conn.holds.scratch[:0]
-			target = &conn.holds.scratch
-		}
+		target := conn.packetWriteTarget(dst, decision)
 		before := len(*target)
 		if registry, ok := pk.(*packet.ItemRegistry); ok {
 			// A relaying listener learns the shield ID from the registry it forwards, as it sends no StartGame of its own.
 			conn.observeShield(registry.Items)
 		}
-		for _, converted := range conn.proto.ConvertFromLatest(pk, conn) {
-			buf.Reset()
-			l := EncodePacket(buf, conn.hdr, converted, conn.proto, conn.shieldID.Load(), conn.actorIDs.Load())
-			if conn.observes(conn.hdr.PacketID) {
-				conn.observe(*conn.hdr, buf.Bytes()[l:], conn.LocalAddr(), conn.RemoteAddr())
-			}
-			*target = append(*target, append([]byte(nil), buf.Bytes()...))
+		conn.encodePacketTo(buf, target, pk, nil)
+		if len(*target) != before {
+			conn.observeQueuedPacket(pk, observers, len(*target), decision == PacketHoldKeep)
 		}
-		if len(*target) == before {
-			continue
+	}
+}
+
+func putPacketBuffer(buf *bytes.Buffer) {
+	buf.Reset()
+	internal.BufferPool.Put(buf)
+}
+
+func (conn *Conn) packetWriteTarget(dst *[][]byte, decision PacketHoldDecision) *[][]byte {
+	switch decision {
+	case PacketHoldKeep:
+		conn.holds.scratch = conn.holds.scratch[:0]
+		return &conn.holds.scratch
+	case PacketHoldRelease:
+		conn.releaseHeldLocked()
+	}
+	return dst
+}
+
+func (conn *Conn) encodePacketTo(buf *bytes.Buffer, target *[][]byte, pk packet.Packet, shieldIDOverride *int32) {
+	for _, converted := range conn.proto.ConvertFromLatest(pk, conn) {
+		buf.Reset()
+		shieldID := conn.shieldID.Load()
+		if shieldIDOverride != nil {
+			shieldID = *shieldIDOverride
 		}
-		if held {
-			conn.parkLocked(pk)
-			continue
+		l := EncodePacket(buf, conn.hdr, converted, conn.proto, shieldID, conn.actorIDs.Load())
+		if conn.observes(conn.hdr.PacketID) {
+			conn.observe(*conn.hdr, buf.Bytes()[l:], conn.LocalAddr(), conn.RemoteAddr())
 		}
-		if conn.writeObserver != nil {
-			if sent := conn.writeObserver(pk); sent != nil {
-				*observers = append(*observers, packetCompletion{after: len(*target), sent: sent})
-			}
+		*target = append(*target, append([]byte(nil), buf.Bytes()...))
+	}
+}
+
+func (conn *Conn) observeQueuedPacket(pk packet.Packet, observers *[]packetCompletion, after int, held bool) {
+	if held {
+		conn.parkLocked(pk)
+		return
+	}
+	if conn.writeObserver != nil {
+		if sent := conn.writeObserver(pk); sent != nil {
+			*observers = append(*observers, packetCompletion{after: after, sent: sent})
 		}
-		if conn.queueObserver != nil {
-			conn.queueObserver(pk, false)
-		}
+	}
+	if conn.queueObserver != nil {
+		conn.queueObserver(pk, false)
 	}
 }
 

@@ -115,6 +115,63 @@ func TestConn_PacketHoldLimitReleasesAndKeepsHolding(t *testing.T) {
 	expectSent(t, ids, 700, 2*time.Second)
 }
 
+func TestConn_WritePacketIfRejectsWithoutAffectingManualHold(t *testing.T) {
+	for _, decision := range []PacketHoldDecision{PacketHoldKeep, PacketHoldRelease} {
+		t.Run(fmt.Sprint(decision), func(t *testing.T) {
+			conn, ids := newSendDelayConn(t)
+			hold := conn.NewPacketHold()
+			if err := hold.Set(PacketHoldRule{
+				Limit: 2,
+				Select: func(pk packet.Packet) PacketHoldDecision {
+					if pk.ID() == 700 {
+						return PacketHoldKeep
+					}
+					return decision
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var captured, released []uint32
+			conn.SetQueueObserver(func(pk packet.Packet, held bool) func() {
+				id := pk.ID()
+				captured = append(captured, id)
+				if !held {
+					return nil
+				}
+				return func() { released = append(released, id) }
+			})
+			writeAll(t, conn, 700)
+			allowed := true
+			conn.packetFunc = func(h packet.Header, _ []byte, _, _ net.Addr) {
+				if h.PacketID == 701 {
+					allowed = false
+				}
+			}
+			if accepted, err := conn.WritePacketIf(testPacket(701), func() bool { return allowed }); accepted || err != nil {
+				t.Fatalf("rejected write: accepted=%v, err=%v", accepted, err)
+			}
+			if !slices.Equal(captured, []uint32{700}) || len(released) != 0 || len(conn.holds.parked) != 1 {
+				t.Fatalf("rejection affected hold: captures=%v, releases=%v, parked=%d", captured, released, len(conn.holds.parked))
+			}
+			if accepted, err := conn.WritePacketIf(testPacket(702), func() bool { return true }); !accepted || err != nil {
+				t.Fatalf("accepted write: accepted=%v, err=%v", accepted, err)
+			}
+			wantReleases := []uint32{700}
+			if decision == PacketHoldKeep {
+				wantReleases = append(wantReleases, 702)
+			}
+			if !slices.Equal(captured, []uint32{700, 702}) || !slices.Equal(released, wantReleases) {
+				t.Fatalf("admission affected hold: captures=%v, releases=%v, want releases %v", captured, released, wantReleases)
+			}
+			if err := conn.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			expectSent(t, ids, 700, time.Second)
+			expectSent(t, ids, 702, time.Second)
+		})
+	}
+}
+
 func TestConn_PacketHoldLoweredLimitReleasesImmediately(t *testing.T) {
 	conn, ids := newSendDelayConn(t)
 	if err := setPacketHold(conn, holdIDs(700), 10); err != nil {

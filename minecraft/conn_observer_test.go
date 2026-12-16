@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sandertv/gophertunnel/minecraft/protocol"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
 
@@ -111,6 +112,111 @@ func (p splitWriteProtocol) ConvertFromLatest(pk packet.Packet, _ *Conn) []packe
 		return nil
 	}
 	return []packet.Packet{testPacket(pk.ID()), testPacket(pk.ID() + 1)}
+}
+
+func TestConn_WritePacketIfChecksAfterAllWireCallbacks(t *testing.T) {
+	conn, ids := newSendDelayConn(t)
+	conn.proto = splitWriteProtocol{DefaultProtocol}
+	current := true
+	var observed, queued, written []uint32
+	conn.packetFunc = func(h packet.Header, _ []byte, _, _ net.Addr) {
+		observed = append(observed, h.PacketID)
+		if h.PacketID == 706 {
+			current = false
+		}
+	}
+	completed := make(chan uint32, 3)
+	conn.SetWriteObserver(func(pk packet.Packet) func() {
+		id := pk.ID()
+		written = append(written, id)
+		return func() { completed <- id }
+	})
+	conn.SetQueueObserver(func(pk packet.Packet, _ bool) func() {
+		queued = append(queued, pk.ID())
+		return nil
+	})
+	writeAll(t, conn, 701)
+	calls := 0
+	accepted, err := conn.WritePacketIf(testPacket(705), func() bool {
+		calls++
+		return current
+	})
+	if err != nil || accepted || calls != 1 || !slices.Equal(observed, []uint32{701, 702, 705, 706}) {
+		t.Fatalf("invalidated split write: accepted=%v, err=%v, checks=%d, observed=%v", accepted, err, calls, observed)
+	}
+	accepted, err = conn.WritePacketIf(testPacket(709), func() bool { return true })
+	if err != nil || !accepted {
+		t.Fatalf("valid split write: accepted=%v, err=%v", accepted, err)
+	}
+	if want := []uint32{701, 709}; !slices.Equal(written, want) || !slices.Equal(queued, want) {
+		t.Fatalf("write captures=%v, queue captures=%v, want %v", written, queued, want)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uint32{701, 702, 709, 710} {
+		expectSent(t, ids, id, time.Second)
+	}
+	expectSent(t, completed, 701, time.Second)
+	expectSent(t, completed, 709, time.Second)
+}
+
+func TestConn_WritePacketIfRejectsRegistryWithoutLearningShield(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	conn.shieldID.Store(12)
+	pk := &packet.ItemRegistry{Items: []protocol.ItemEntry{{Name: "minecraft:shield", RuntimeID: 43}}}
+	conn.packetFunc = func(h packet.Header, _ []byte, _, _ net.Addr) {
+		if h.PacketID == packet.IDItemRegistry && conn.shieldID.Load() != 12 {
+			t.Error("shield ID was published before admission")
+		}
+	}
+	if accepted, err := conn.WritePacketIf(pk, func() bool { return false }); accepted || err != nil {
+		t.Fatalf("rejected registry: accepted=%v, err=%v", accepted, err)
+	}
+	if got := conn.shieldID.Load(); got != 12 {
+		t.Fatalf("rejected registry shield ID=%d, want 12", got)
+	}
+	if accepted, err := conn.WritePacketIf(pk, func() bool { return true }); !accepted || err != nil {
+		t.Fatalf("admitted registry: accepted=%v, err=%v", accepted, err)
+	}
+	if got := conn.shieldID.Load(); got != 43 {
+		t.Fatalf("admitted registry shield ID=%d, want 43", got)
+	}
+}
+
+func TestConn_WritePacketIfAbortsDuringAdmission(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	conn.SetQueueObserver(func(packet.Packet, bool) func() {
+		t.Error("canceled write reached the queue observer")
+		return nil
+	})
+	started, resume := make(chan struct{}), make(chan struct{})
+	type outcome struct {
+		accepted bool
+		err      error
+	}
+	result := make(chan outcome, 1)
+	go func() {
+		accepted, err := conn.WritePacketIf(testPacket(705), func() bool {
+			close(started)
+			<-resume
+			return true
+		})
+		result <- outcome{accepted, err}
+	}()
+	select {
+	case <-started:
+	case early := <-result:
+		t.Fatalf("write ended before admission: %+v", early)
+	}
+	err := conn.Abort()
+	close(resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := <-result; got.accepted || !errors.Is(got.err, net.ErrClosed) {
+		t.Fatalf("canceled write: %+v, want false and net.ErrClosed", got)
+	}
 }
 
 func TestConn_ObserverCapturesOnlyLogicalPacketsThatProduceWireData(t *testing.T) {
