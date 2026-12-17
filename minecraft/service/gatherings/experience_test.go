@@ -27,10 +27,10 @@ func TestAddressNetwork(t *testing.T) {
 		want    string // the network's type name
 		target  string
 	}{
-		{name: "Default", address: Address{NetworkProtocol: "Default", IPv4Address: "127.0.0.1", Port: 19132}, want: "RakNet", target: "127.0.0.1:19132"},
-		{name: "Default hostname", address: Address{NetworkProtocol: "Default", IPv4Address: "play.example.com", Port: 19132}, want: "RakNet", target: "play.example.com:19132"},
-		{name: "missing protocol is Default", address: Address{IPv4Address: "play.example.com", Port: 19132}, want: "RakNet", target: "play.example.com:19132"},
-		{name: "Default ignores ID", address: Address{NetworkProtocol: "Default", NetherNetID: id, IPv4Address: "play.example.com", Port: 19132}, want: "RakNet", target: "play.example.com:19132"},
+		{name: "Default", address: Address{NetworkProtocol: "Default", IPv4Address: "127.0.0.1", Port: 19132}},
+		{name: "Default hostname", address: Address{NetworkProtocol: "Default", IPv4Address: "play.example.com", Port: 19132}},
+		{name: "missing protocol is Default", address: Address{IPv4Address: "play.example.com", Port: 19132}},
+		{name: "Default ignores ID", address: Address{NetworkProtocol: "Default", NetherNetID: id, IPv4Address: "play.example.com", Port: 19132}},
 		{name: "Default ID only", address: Address{NetworkProtocol: "Default", NetherNetID: id}},
 		{name: "Default missing port", address: Address{NetworkProtocol: "Default", IPv4Address: "play.example.com"}},
 		{name: "Default whitespace host", address: Address{NetworkProtocol: "Default", IPv4Address: "   ", Port: 19132}},
@@ -69,15 +69,14 @@ func TestAddressNetwork(t *testing.T) {
 	}
 }
 
-// TestAddressUnmarshalJSONMissingProtocol guards that a body without networkProtocol dials RakNet.
+// TestAddressUnmarshalJSONMissingProtocol guards that a body without networkProtocol is rejected.
 func TestAddressUnmarshalJSONMissingProtocol(t *testing.T) {
 	var address Address
 	if err := json.Unmarshal([]byte(`{"ipV4Address":"play.example.com","port":19132}`), &address); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	network, target, err := address.Network(networks())
-	if _, ok := network.(minecraft.RakNet); err != nil || !ok || target != "play.example.com:19132" {
-		t.Fatalf("Network() = %T, %q, %v, want RakNet play.example.com:19132", network, target, err)
+	if network, target, err := address.Network(networks()); err == nil {
+		t.Fatalf("Network() = %T, %q, want an error for missing protocol", network, target)
 	}
 }
 

@@ -28,16 +28,13 @@ func ParseNetworkProtocol(protocol string) NetworkProtocol {
 	return NetworkProtocol(strings.ToUpper(strings.TrimSpace(protocol)))
 }
 
-// Networks holds the caller's transports for dialing a server a join response names. Realms and
-// Gatherings read networkProtocol differently, as vanilla does:
+// Networks holds the caller's transports for dialing a server a join response names:
 //
 //	protocol           Realm                         Experience
 //	NETHERNET_JSONRPC  JSON-RPC signaling to the ID  JSON-RPC signaling to the ID
-//	NETHERNET          error: legacy NetherNet       HTTP signaling to host:port, never RakNet
-//	DEFAULT, missing   error: no RakNet              RakNet to host:port
+//	NETHERNET          error: legacy NetherNet       HTTP signaling to host:port
+//	DEFAULT, missing   error: no RakNet              error: no RakNet
 type Networks struct {
-	// RakNet dials experiences over RakNet.
-	RakNet minecraft.RakNet
 	// NetherNet configures NetherNet dials; each address replaces its signaling with the one it needs.
 	NetherNet minecraft.NetherNet
 	// HTTPClient sends HTTP signaling requests; nil uses http.DefaultTransport.
@@ -79,7 +76,7 @@ func realmNetherNetID(protocol NetworkProtocol, address string) (string, error) 
 func (n Networks) Experience(protocol NetworkProtocol, host string, port uint16, id string) (minecraft.Network, string, error) {
 	switch ParseNetworkProtocol(string(protocol)) {
 	case NetworkProtocolDefault, "":
-		return hostPortNetwork(n.RakNet, host, port)
+		return nil, "", fmt.Errorf("realms: RakNet is no longer supported (network protocol %q)", protocol)
 	case NetworkProtocolNetherNet:
 		return hostPortNetwork(minecraft.NetherNetHTTP{NetherNet: n.NetherNet, HTTPClient: n.HTTPClient}, host, port)
 	case NetworkProtocolNetherNetJSONRPC:

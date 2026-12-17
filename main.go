@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/pelletier/go-toml"
 	"github.com/sandertv/gophertunnel/minecraft"
@@ -47,13 +49,9 @@ func main() {
 	config := readConfig()
 	src := tokenSource()
 
-	p, err := minecraft.NewForeignStatusProvider(config.Connection.RemoteAddress)
-	if err != nil {
-		panic(err)
-	}
 	listener, err := minecraft.ListenConfig{
-		StatusProvider: p,
-	}.Listen("raknet", config.Connection.LocalAddress)
+		StatusProvider: minecraft.NewStatusProvider("Gophertunnel", "Proxy"),
+	}.Listen("nethernet", config.Connection.LocalAddress)
 	if err != nil {
 		panic(err)
 	}
@@ -69,10 +67,12 @@ func main() {
 
 // handleConn handles a new incoming minecraft.Conn from the minecraft.Listener passed.
 func handleConn(conn *minecraft.Conn, listener *minecraft.Listener, config config, src oauth2.TokenSource) {
+	ctx, cancel := context.WithTimeout(conn.Context(), 30*time.Second)
+	defer cancel()
 	serverConn, err := minecraft.Dialer{
 		ClientData:  conn.ClientData(),
 		TokenSource: src,
-	}.Dial("raknet", config.Connection.RemoteAddress)
+	}.DialContextNetwork(ctx, minecraft.NetherNetHTTP{}, config.Connection.RemoteAddress)
 	if err != nil {
 		panic(err)
 	}

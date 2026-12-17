@@ -22,8 +22,6 @@ import (
 
 	"github.com/df-mc/go-nethernet"
 	"github.com/df-mc/go-nethernet/endpoint"
-	"github.com/pion/webrtc/v5"
-	"github.com/sandertv/go-raknet"
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
 )
@@ -51,7 +49,7 @@ func TestProbeBatchesFollowVanillaOrder(t *testing.T) {
 }
 
 // An IPv6 literal, with or without its port, is probed at a bracketed URL that can answer.
-func TestAddressNetworkProbesIPv6Literal(t *testing.T) {
+func TestNetherNetHTTPProbesIPv6Literal(t *testing.T) {
 	t.Parallel()
 	listener, err := net.Listen("tcp", "[::1]:0")
 	if err != nil {
@@ -63,7 +61,7 @@ func TestAddressNetworkProbesIPv6Literal(t *testing.T) {
 	server.Start()
 	t.Cleanup(server.Close)
 
-	selected, err := AddressNetwork{}.Select(t.Context(), listener.Addr().String())
+	selected, err := NetherNetHTTP{}.Select(t.Context(), listener.Addr().String())
 	if err != nil {
 		t.Fatalf("Select: %v", err)
 	}
@@ -317,76 +315,21 @@ func TestProbeNetherNetRejectsStalledBody(t *testing.T) {
 	}
 }
 
-func TestAddressNetworkSelectsRakNetWhenProbeFails(t *testing.T) {
+// A server that answers no probe request fails once the probe times out.
+func TestNetherNetHTTPFailsWhenNothingAnswers(t *testing.T) {
 	t.Parallel()
-	network := AddressNetwork{RakNet: RakNet{MaxMTU: 1400}}
-	selected, err := network.Select(t.Context(), closedTCPAddress(t))
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	rakNet, ok := selected.(probedRakNet)
-	if !ok || !reflect.DeepEqual(rakNet.RakNet, network.RakNet) {
-		t.Fatalf("selected %#v, want the configured RakNet", selected)
-	}
-	for _, n := range []Network{network.RakNet, &network.RakNet, rakNet, &rakNet} {
-		if !IsRakNet(n) {
-			t.Errorf("IsRakNet(%T) = false, want true", n)
-		}
-	}
-	if IsRakNet(network) {
-		t.Error("IsRakNet(AddressNetwork) = true, want false")
-	}
-}
-
-// A server that answers no probe request is joined over RakNet once the probe times out.
-func TestAddressNetworkSelectsRakNetWhenNothingAnswers(t *testing.T) {
-	t.Parallel()
-	network := AddressNetwork{probeHeadStart: 20 * time.Millisecond, probeTimeout: 200 * time.Millisecond}
+	network := NetherNetHTTP{probeHeadStart: 20 * time.Millisecond, probeTimeout: 200 * time.Millisecond}
 	start := time.Now()
-	selected, err := network.Select(t.Context(), silentTCPAddress(t))
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if _, ok := selected.(probedRakNet); !ok {
-		t.Fatalf("selected %T, want RakNet", selected)
+	if selected, err := network.Select(t.Context(), silentTCPAddress(t)); !errors.Is(err, ErrNoNetherNetEndpoint) {
+		t.Fatalf("Select = %#v, %v; want ErrNoNetherNetEndpoint", selected, err)
 	}
 	if elapsed := time.Since(start); elapsed > network.probeTimeout+time.Second {
-		t.Fatalf("Select took %v, want RakNet chosen at the %v probe timeout", elapsed, network.probeTimeout)
+		t.Fatalf("Select took %v, want failure at the %v probe timeout", elapsed, network.probeTimeout)
 	}
 }
 
-// A repeat Select for an address that failed the probe dials RakNet without probing again.
-func TestAddressNetworkCachesRakNetAnswer(t *testing.T) {
-	t.Parallel()
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(server.Close)
-	network := AddressNetwork{Probes: &ProbeCache{}}
-
-	if _, err := network.Select(t.Context(), server.Listener.Addr().String()); err != nil {
-		t.Fatalf("first Select: %v", err)
-	}
-	probed := requests.Load()
-	if probed == 0 {
-		t.Fatal("first Select did not probe")
-	}
-	selected, err := network.Select(t.Context(), server.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("second Select: %v", err)
-	}
-	if _, ok := selected.(probedRakNet); !ok {
-		t.Fatalf("second Select chose %T, want RakNet", selected)
-	}
-	if got := requests.Load(); got != probed {
-		t.Fatalf("second Select sent %d more probe requests, want none", got-probed)
-	}
-}
-
-// A failed dial through a cached answer makes the next Select probe again.
-func TestAddressNetworkReprobesAfterFailedDial(t *testing.T) {
+// A failed dial through a cached answer drops it so the next Select probes again.
+func TestNetherNetHTTPReprobesAfterFailedDial(t *testing.T) {
 	t.Parallel()
 	var probes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -398,127 +341,38 @@ func TestAddressNetworkReprobesAfterFailedDial(t *testing.T) {
 		http.Error(w, "no session", http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
-	network := AddressNetwork{Probes: &ProbeCache{}, NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}}
+	cache := &ProbeCache{}
+	network := NetherNetHTTP{Probes: cache, NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}}
 	address := server.Listener.Addr().String()
+	host, port := splitServerAddress(address)
+	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	if _, err := network.Select(ctx, address); err != nil {
 		t.Fatalf("Select: %v", err)
 	}
+	if cache.lookup(key) == nil {
+		t.Fatal("Select did not cache the endpoint")
+	}
 	if conn, err := network.DialContext(ctx, address); err == nil {
 		_ = conn.Close()
 		t.Fatal("dial succeeded, want the NetherNet failure")
+	}
+	if cache.lookup(key) != nil {
+		t.Fatal("failed dial kept the cached answer")
 	}
 	before := probes.Load()
 	if _, err := network.Select(ctx, address); err != nil {
 		t.Fatalf("Select after failed dial: %v", err)
 	}
 	if probes.Load() == before {
-		t.Fatal("Select after a failed dial reused the cached answer")
+		t.Fatal("Select after a failed dial did not probe again")
 	}
 }
 
-// With RakNetAfterNetherNetFailure only a NetherNet dial that never reached the server makes the next
-// Select join over RakNet without probing; a server error or a cancelled dial is probed again.
-func TestAddressNetworkRakNetAfterNetherNetFailure(t *testing.T) {
-	t.Parallel()
-	hang := func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		<-r.Context().Done()
-	}
-	for name, test := range map[string]struct {
-		offer      http.HandlerFunc // answers the signaling offer
-		timeout    time.Duration    // bounds the dial when set
-		cancel     bool             // the caller cancels once the offer arrives
-		wantRakNet bool
-	}{
-		"dial times out": {offer: hang, timeout: 300 * time.Millisecond, wantRakNet: true},
-		"server error": {offer: func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "no session", http.StatusInternalServerError)
-		}},
-		"dial cancelled": {offer: hang, cancel: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var probes atomic.Int32
-			offered := make(chan struct{}, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet {
-					probes.Add(1)
-					answerStatus(w)
-					return
-				}
-				select {
-				case offered <- struct{}{}:
-				default:
-				}
-				test.offer(w, r)
-			}))
-			t.Cleanup(server.Close)
-			network := AddressNetwork{Probes: &ProbeCache{}, RakNetAfterNetherNetFailure: true, NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}}
-			address := server.Listener.Addr().String()
-
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			dialCtx, cancelDial := context.WithCancel(ctx)
-			defer cancelDial()
-			if test.timeout > 0 {
-				dialCtx, cancelDial = context.WithTimeout(ctx, test.timeout)
-				defer cancelDial()
-			}
-			if test.cancel {
-				go func() {
-					<-offered
-					cancelDial()
-				}()
-			}
-			if conn, err := network.DialContext(dialCtx, address); err == nil {
-				_ = conn.Close()
-				t.Fatal("dial succeeded, want the NetherNet failure")
-			}
-			before := probes.Load()
-			selected, err := network.Select(ctx, address)
-			if err != nil {
-				t.Fatalf("Select after failed dial: %v", err)
-			}
-			_, rakNet := selected.(probedRakNet)
-			if reprobed := probes.Load() != before; rakNet != test.wantRakNet || reprobed == test.wantRakNet {
-				t.Fatalf("Select chose %T and probed again = %v, want RakNet without a probe = %v", selected, reprobed, test.wantRakNet)
-			}
-		})
-	}
-}
-
-// Only a sentinel reachability failure, a deadline, or a failed signaling connection counts as
-// never reaching the server.
-func TestUnreachableNetherNetDial(t *testing.T) {
-	t.Parallel()
-	refused := &url.Error{Op: "Post", URL: "http://example.com/v1/join", Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}}
-	for err, want := range map[error]bool{
-		nethernet.ErrICEConnectFailed:                                              true,
-		fmt.Errorf("start transports: %w", nethernet.ErrICEConnectFailed):          true,
-		nethernet.ErrNoAnswer:                                                      true,
-		fmt.Errorf("signal offer: %w", nethernet.ErrNoAnswer):                      true,
-		fmt.Errorf("start transports: start ICE: %w", context.DeadlineExceeded):    true,
-		fmt.Errorf("signal offer: %w", refused):                                    true,
-		errors.New("identityless answer SDP not allowed"):                          false,
-		errors.New("signal offer: POST http://example.com/v1/join: 500"):           false,
-		fmt.Errorf("%w: %w", ErrServerNotTrusted, context.DeadlineExceeded):        true, // excluded by the caller
-		fmt.Errorf("verify server identity token: %w", identityError{refused}):     false,
-		identityError{context.DeadlineExceeded}:                                    false,
-		&net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset")}:  false,
-		errors.New("nethernet: remote peer notified connection failure (code: 7)"): false,
-		context.Canceled: false,
-	} {
-		if got := unreachable(err); got != want {
-			t.Errorf("unreachable(%v) = %v, want %v", err, got, want)
-		}
-	}
-}
-
-// A failed Dialer dial over an AddressNetwork names the transport it used, keeping its error text.
-func TestDialerNamesTheTransportOfAFailedAddressDial(t *testing.T) {
+// A failed Dialer dial over NetherNetHTTP names the transport it used, keeping its error text.
+func TestDialerNamesTheTransportOfAFailedNetherNetHTTPDial(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -528,266 +382,93 @@ func TestDialerNamesTheTransportOfAFailedAddressDial(t *testing.T) {
 		http.Error(w, "no session", http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
-	for name, test := range map[string]struct {
-		address string
-		rakNet  bool
-	}{
-		"raknet":    {closedTCPAddress(t), true},
-		"nethernet": {server.Listener.Addr().String(), false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-			defer cancel()
-			network := AddressNetwork{NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}}
-			_, err := Dialer{}.DialContextNetwork(ctx, network, test.address)
-			transportErr, ok := errors.AsType[*TransportError](err)
-			if !ok {
-				t.Fatalf("dial error %v does not name its transport", err)
-			}
-			if IsRakNet(transportErr.Network) != test.rakNet || err.Error() != transportErr.Err.Error() {
-				t.Fatalf("dial error names %T as %q, want RakNet = %v and the unwrapped text", transportErr.Network, err, test.rakNet)
-			}
-		})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	network := NetherNetHTTP{NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}}
+	_, err := Dialer{}.DialContextNetwork(ctx, network, server.Listener.Addr().String())
+	transportErr, ok := errors.AsType[*TransportError](err)
+	if !ok {
+		t.Fatalf("dial error %v does not name its transport", err)
+	}
+	if _, ok := transportErr.Network.(NetherNetHTTP); !ok || err.Error() != transportErr.Err.Error() {
+		t.Fatalf("dial error names %T as %q, want NetherNetHTTP and the unwrapped text", transportErr.Network, err)
 	}
 }
 
 // A timeout wrapped in a TransportError is still found as a timing-out net.Error through Unwrap.
 func TestTransportErrorUnwrapsNetError(t *testing.T) {
 	t.Parallel()
-	var err error = &TransportError{Network: RakNet{}, Err: &net.OpError{Op: "read", Net: "udp", Err: os.ErrDeadlineExceeded}}
+	var err error = &TransportError{Network: NetherNetHTTP{}, Err: &net.OpError{Op: "read", Net: "udp", Err: os.ErrDeadlineExceeded}}
 	var netErr net.Error
 	if !errors.As(err, &netErr) || !netErr.Timeout() {
 		t.Fatalf("wrapped timeout %v is not found as a timing-out net.Error", err)
 	}
-	if transportErr, ok := errors.AsType[*TransportError](err); !ok || !IsRakNet(transportErr.Network) || !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatal("wrapped timeout does not name RakNet or lost its cause")
-	}
-}
-
-// A NetherNet dial whose ICE fails before the deadline makes the next Select join over RakNet
-// without probing: an unreachable WebRTC path must not lock the server out.
-func TestAddressNetworkRakNetAfterICEFailure(t *testing.T) {
-	t.Parallel()
-	var probes atomic.Int32
-	address := iceUnreachableServer(t, &probes)
-	var settings webrtc.SettingEngine
-	settings.SetICETimeouts(100*time.Millisecond, 300*time.Millisecond, 50*time.Millisecond)
-	network := AddressNetwork{
-		NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler), Dialer: nethernet.Dialer{
-			API:                     webrtc.NewAPI(webrtc.WithSettingEngine(settings)),
-			AllowIdentitylessServer: true,
-		}},
-		Probes:                      &ProbeCache{},
-		RakNetAfterNetherNetFailure: true,
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if conn, err := network.DialContext(ctx, address); !errors.Is(err, nethernet.ErrICEConnectFailed) {
-		if conn != nil {
-			_ = conn.Close()
-		}
-		t.Fatalf("dial error = %v, want ICE failing before the deadline", err)
-	}
-	before := probes.Load()
-	selected, err := network.Select(ctx, address)
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if !IsRakNet(selected) || probes.Load() != before {
-		t.Fatalf("Select chose %T after probing %d more times, want RakNet without a probe", selected, probes.Load()-before)
-	}
-}
-
-// iceUnreachableServer returns the address of a NetherNet server that answers the join probe and the
-// offer, then stops: its ICE agent closes and its answer names a UDP socket that drops every packet.
-func iceUnreachableServer(t *testing.T, probes *atomic.Int32) string {
-	t.Helper()
-	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = silent.Close() })
-	silentHost, silentPort, _ := net.SplitHostPort(silent.LocalAddr().String())
-	signaling := endpoint.HandlerConfig{Logger: slog.New(slog.DiscardHandler)}.New()
-	t.Cleanup(func() { _ = signaling.Close() })
-	listener, err := (nethernet.ListenConfig{AllowAnonymous: true, DisableTrickleICE: true, Log: slog.New(slog.DiscardHandler)}).Listen(signaling)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			probes.Add(1)
-		}
-		recorder := httptest.NewRecorder()
-		signaling.ServeHTTP(recorder, r)
-		if r.Method != http.MethodPost {
-			w.WriteHeader(recorder.Code)
-			_, _ = w.Write(recorder.Body.Bytes())
-			return
-		}
-		_ = listener.Close()
-		lines := strings.Split(recorder.Body.String(), "\r\n")
-		for i, line := range lines {
-			if fields := strings.Fields(line); strings.HasPrefix(line, "a=candidate:") && len(fields) > 5 {
-				fields[4], fields[5] = silentHost, silentPort
-				lines[i] = strings.Join(fields, " ")
-			}
-		}
-		w.WriteHeader(recorder.Code)
-		_, _ = io.WriteString(w, strings.Join(lines, "\r\n"))
-	}))
-	t.Cleanup(server.Close)
-	return server.Listener.Addr().String()
-}
-
-// A NetherNet dial that never gets an answer within the negotiation timeout makes the next Select
-// join over RakNet without probing, exactly like an ICE path that never connects.
-func TestAddressNetworkRakNetAfterNoAnswer(t *testing.T) {
-	t.Parallel()
-	var probes atomic.Int32
-	address := noAnswerServer(t, &probes)
-	network := AddressNetwork{
-		NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler), Dialer: nethernet.Dialer{
-			NegotiationTimeout:      200 * time.Millisecond,
-			AllowIdentitylessServer: true,
-		}},
-		Probes:                      &ProbeCache{},
-		RakNetAfterNetherNetFailure: true,
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if conn, err := network.DialContext(ctx, address); !errors.Is(err, nethernet.ErrNoAnswer) {
-		if conn != nil {
-			_ = conn.Close()
-		}
-		t.Fatalf("dial error = %v, want no answer within the negotiation timeout", err)
-	}
-	before := probes.Load()
-	selected, err := network.Select(ctx, address)
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if !IsRakNet(selected) || probes.Load() != before {
-		t.Fatalf("Select chose %T after probing %d more times, want RakNet without a probe", selected, probes.Load()-before)
-	}
-}
-
-// noAnswerServer returns the address of a server that answers the join probe and accepts the offer
-// POST but never answers it, so a dial waits out its negotiation timeout.
-func noAnswerServer(t *testing.T, probes *atomic.Int32) string {
-	t.Helper()
-	done := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			probes.Add(1)
-			answerStatus(w)
-			return
-		}
-		// Accept the offer but never answer, so the dialer waits out its negotiation timeout. The
-		// handler releases when the dialer gives up or the test ends, so the server can close.
-		select {
-		case <-r.Context().Done():
-		case <-done:
-		}
-	}))
-	// Cleanup runs last-in-first-out: release the handler before the server waits on it.
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(done) })
-	return server.Listener.Addr().String()
-}
-
-// A dial cancelled while hung on a stale RakNet answer makes the next Select probe again.
-func TestAddressNetworkReprobesAfterCancelledRakNetDial(t *testing.T) {
-	t.Parallel()
-	var probes atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		probes.Add(1)
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(server.Close)
-	network := AddressNetwork{Probes: &ProbeCache{}, RakNet: RakNet{
-		UpstreamDialer: upstreamDialerFunc(func(ctx context.Context, _, _ string) (net.Conn, error) {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}),
-	}}
-	address := server.Listener.Addr().String()
-	selected, err := network.Select(t.Context(), address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := probes.Load()
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := selected.DialContext(ctx, address); !errors.Is(err, context.Canceled) {
-		t.Fatalf("dial error = %v, want context.Canceled", err)
-	}
-	if _, err := network.Select(t.Context(), address); err != nil {
-		t.Fatal(err)
-	}
-	if probes.Load() == before {
-		t.Fatal("Select after a cancelled dial reused the cached answer")
+	if transportErr, ok := errors.AsType[*TransportError](err); !ok || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("wrapped timeout lost its transport or cause")
+	} else if _, ok := transportErr.Network.(NetherNetHTTP); !ok {
+		t.Fatalf("wrapped timeout names %T, want NetherNetHTTP", transportErr.Network)
 	}
 }
 
 // A slow dial failing on an old answer keeps the answer another Select stored since.
-func TestAddressNetworkFailedDialKeepsNewerAnswer(t *testing.T) {
+func TestNetherNetHTTPFailedDialKeepsNewerAnswer(t *testing.T) {
 	t.Parallel()
-	var probes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		probes.Add(1)
-		http.NotFound(w, r)
+		answerStatus(w)
 	}))
 	t.Cleanup(server.Close)
-	network := AddressNetwork{Probes: &ProbeCache{}, RakNet: RakNet{
-		UpstreamDialer: upstreamDialerFunc(func(context.Context, string, string) (net.Conn, error) {
-			return nil, errors.New("unreachable")
-		}),
-	}}
+	cache := &ProbeCache{}
+	network := NetherNetHTTP{Probes: cache}
 	address := server.Listener.Addr().String()
-	selectNetwork := func() Network {
+	host, port := splitServerAddress(address)
+	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
+	resolve := func() NetherNetHTTP {
 		t.Helper()
-		selected, err := network.Select(t.Context(), address)
+		selected, err := network.resolve(t.Context(), address)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return selected
 	}
 
-	slow, failed := selectNetwork(), selectNetwork()
-	if _, err := failed.DialContext(t.Context(), address); err == nil {
-		t.Fatal("dial succeeded, want the RakNet failure")
+	slow, failed := resolve(), resolve()
+	if _, err := failed.dial(t.Context(), address, func(NetherNet, string) (net.Conn, error) {
+		return nil, errors.New("unreachable")
+	}); err == nil {
+		t.Fatal("dial succeeded, want the failure")
 	}
-	selectNetwork()
-	stored := probes.Load()
-	if _, err := slow.DialContext(t.Context(), address); err == nil {
-		t.Fatal("dial succeeded, want the RakNet failure")
+	if cache.lookup(key) != nil {
+		t.Fatal("failed dial kept the old answer in cache")
 	}
-	selectNetwork()
-	if got := probes.Load(); got != stored {
-		t.Fatalf("Select sent %d more probe requests after an old answer failed, want none", got-stored)
+	resolve()
+	newer := cache.lookup(key)
+	if newer == nil {
+		t.Fatal("Select did not store a newer answer")
+	}
+	if _, err := slow.dial(t.Context(), address, func(NetherNet, string) (net.Conn, error) {
+		return nil, errors.New("unreachable")
+	}); err == nil {
+		t.Fatal("dial succeeded, want the failure")
+	}
+	if got := cache.lookup(key); got != newer {
+		t.Fatalf("cache entry after old answer failed = %#v, want newer %#v", got, newer)
 	}
 }
 
-func TestAddressNetworkSelectsNetherNetWhenProbeAnswers(t *testing.T) {
+func TestNetherNetHTTPSelectsEndpointWhenProbeAnswers(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answerStatus(w)
 	}))
 	t.Cleanup(server.Close)
 
-	selected, err := AddressNetwork{}.Select(t.Context(), server.Listener.Addr().String())
+	selected, err := NetherNetHTTP{}.Select(t.Context(), server.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("Select: %v", err)
 	}
 	netherNet, ok := selected.(NetherNetHTTP)
 	if !ok {
 		t.Fatalf("selected %T, want NetherNet over HTTP signaling", selected)
-	}
-	if IsRakNet(selected) {
-		t.Fatal("IsRakNet reports NetherNet as RakNet")
 	}
 	if netherNet.URL != server.URL {
 		t.Fatalf("URL = %q, want %q", netherNet.URL, server.URL)
@@ -797,16 +478,16 @@ func TestAddressNetworkSelectsNetherNetWhenProbeAnswers(t *testing.T) {
 	}
 }
 
-func TestAddressNetworkSelectStopsWithContext(t *testing.T) {
+func TestNetherNetHTTPSelectStopsWithContext(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := (AddressNetwork{}).Select(ctx, closedTCPAddress(t)); !errors.Is(err, context.Canceled) {
+	if _, err := (NetherNetHTTP{}).Select(ctx, closedTCPAddress(t)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Select error = %v, want context.Canceled", err)
 	}
 }
 
-func TestAddressNetworkDialsNetherNetOverHTTPSignaling(t *testing.T) {
+func TestNetherNetHTTPDialsOverHTTPSignaling(t *testing.T) {
 	t.Parallel()
 	signaling := endpoint.HandlerConfig{Logger: slog.New(slog.DiscardHandler)}.New()
 	t.Cleanup(func() { _ = signaling.Close() })
@@ -831,7 +512,7 @@ func TestAddressNetworkDialsNetherNetOverHTTPSignaling(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	network := AddressNetwork{NetherNet: NetherNet{Dialer: nethernet.Dialer{AllowIdentitylessServer: true}}}
+	network := NetherNetHTTP{NetherNet: NetherNet{Dialer: nethernet.Dialer{AllowIdentitylessServer: true}}}
 	client, err := network.DialContext(ctx, server.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("DialContext: %v", err)
@@ -853,62 +534,6 @@ func TestAddressNetworkDialsNetherNetOverHTTPSignaling(t *testing.T) {
 	n, err := conn.Read(buf)
 	if err != nil || !bytes.Equal(buf[:n], []byte("hello")) {
 		t.Fatalf("server read %q, %v; want hello", buf[:n], err)
-	}
-}
-
-func TestAddressNetworkDialsRakNetWhenProbeFails(t *testing.T) {
-	t.Parallel()
-	listener, err := (RakNet{}).Listen("127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Listen: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		if conn, err := listener.Accept(); err == nil {
-			_ = conn.Close()
-		}
-	}()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	conn, err := (AddressNetwork{}).DialContext(ctx, listener.Addr().String())
-	if err != nil {
-		t.Fatalf("DialContext: %v", err)
-	}
-	_ = conn.Close()
-	if _, ok := conn.(*nethernet.Conn); ok {
-		t.Fatal("dialed NetherNet for a server without HTTP signaling")
-	}
-}
-
-// Once the probe picks NetherNet a failed negotiation ends the dial, even with RakNet on the port.
-func TestAddressNetworkDoesNotFallBackAfterNetherNetFails(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			answerStatus(w)
-			return
-		}
-		http.Error(w, "no session", http.StatusInternalServerError)
-	}))
-	t.Cleanup(server.Close)
-	rakNet, err := (RakNet{}).Listen(server.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("Listen RakNet on the signaling port: %v", err)
-	}
-	t.Cleanup(func() { _ = rakNet.Close() })
-	go func() {
-		if conn, err := rakNet.Accept(); err == nil {
-			t.Error("dial fell back to RakNet")
-			_ = conn.Close()
-		}
-	}()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if conn, err := (AddressNetwork{}).DialContext(ctx, server.Listener.Addr().String()); err == nil {
-		_ = conn.Close()
-		t.Fatalf("dial succeeded with %T, want the NetherNet failure", conn)
 	}
 }
 
@@ -949,14 +574,14 @@ func silentTCPAddress(t *testing.T) string {
 }
 
 // Probe answers are keyed like vanilla's: the host case-insensitively and the port exactly as given.
-func TestAddressNetworkProbeCacheKeyMatchesVanilla(t *testing.T) {
+func TestNetherNetHTTPProbeCacheKeyMatchesVanilla(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(server.Close)
 	cache := &ProbeCache{}
 	cache.store(probeKey{host: "play.example.com", port: 19132, protocol: int(DefaultProtocol.ID())}, server.URL, false)
 
-	selected, err := AddressNetwork{Probes: cache}.Select(t.Context(), "Play.Example.COM:19132")
+	selected, err := NetherNetHTTP{Probes: cache}.Select(t.Context(), "Play.Example.COM:19132")
 	if err != nil {
 		t.Fatalf("Select: %v", err)
 	}
@@ -969,7 +594,7 @@ func TestAddressNetworkProbeCacheKeyMatchesVanilla(t *testing.T) {
 }
 
 // A remembered NetherNet URL is still asked before the join, as vanilla does.
-func TestAddressNetworkProbesCachedEndpointBeforeJoin(t *testing.T) {
+func TestNetherNetHTTPProbesCachedEndpointBeforeJoin(t *testing.T) {
 	t.Parallel()
 	var probes int
 	var mu sync.Mutex
@@ -984,7 +609,7 @@ func TestAddressNetworkProbesCachedEndpointBeforeJoin(t *testing.T) {
 	cache := &ProbeCache{}
 	cache.store(probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}, server.URL, false)
 
-	selected, err := AddressNetwork{Probes: cache}.Select(t.Context(), address)
+	selected, err := NetherNetHTTP{Probes: cache}.Select(t.Context(), address)
 	if err != nil {
 		t.Fatalf("Select: %v", err)
 	}
@@ -998,20 +623,20 @@ func TestAddressNetworkProbesCachedEndpointBeforeJoin(t *testing.T) {
 	}
 }
 
-// A remembered NetherNet URL that no longer answers joins over RakNet, as vanilla does.
-func TestAddressNetworkJoinsRakNetWhenCachedEndpointStopsAnswering(t *testing.T) {
+// A remembered NetherNet URL that no longer answers fails and is forgotten.
+func TestNetherNetHTTPForgetsCachedEndpointThatStopsAnswering(t *testing.T) {
 	t.Parallel()
 	address := closedTCPAddress(t)
 	host, port := splitServerAddress(address)
+	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
 	cache := &ProbeCache{}
-	cache.store(probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}, "http://"+closedTCPAddress(t), false)
+	cache.store(key, "http://"+closedTCPAddress(t), false)
 
-	selected, err := AddressNetwork{Probes: cache}.Select(t.Context(), address)
-	if err != nil {
-		t.Fatalf("Select: %v", err)
+	if selected, err := (NetherNetHTTP{Probes: cache}).Select(t.Context(), address); !errors.Is(err, ErrNoNetherNetEndpoint) {
+		t.Fatalf("Select = %#v, %v; want ErrNoNetherNetEndpoint", selected, err)
 	}
-	if _, ok := selected.(probedRakNet); !ok {
-		t.Fatalf("Select = %#v, want RakNet", selected)
+	if entry := cache.lookup(key); entry != nil {
+		t.Fatalf("failed endpoint still remembered: %#v", entry)
 	}
 }
 
@@ -1061,7 +686,7 @@ func TestDialerSendsChosenEndpointAsServerAddress(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	network := AddressNetwork{NetherNet: NetherNet{Dialer: nethernet.Dialer{AllowIdentitylessServer: true}}}
+	network := NetherNetHTTP{NetherNet: NetherNet{Dialer: nethernet.Dialer{AllowIdentitylessServer: true}}}
 	go func() {
 		if conn, err := (Dialer{}).DialContextNetwork(ctx, network, server.Listener.Addr().String()); err == nil {
 			_ = conn.Close()
@@ -1217,10 +842,6 @@ func TestNetherNetHTTPForgetsOnlyFailedEndpoints(t *testing.T) {
 	if !errors.Is(err, io.EOF) || cache.lookup(key) != nil {
 		t.Fatalf("failed dial: %v, entry %v", err, cache.lookup(key))
 	}
-	legacy := cache.store(key, "", false)
-	if _, err := network.Select(t.Context(), address); err != nil || cache.lookup(key) != legacy {
-		t.Fatalf("probe past RakNet: %v, entry %v", err, cache.lookup(key))
-	}
 }
 
 func TestNetherNetHTTPFailedProbeKeepsCause(t *testing.T) {
@@ -1228,9 +849,12 @@ func TestNetherNetHTTPFailedProbeKeepsCause(t *testing.T) {
 	cause := errors.New("address denied")
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, cause })}
 	cache := &ProbeCache{}
-	_, err := (NetherNetHTTP{Probes: cache, HTTPClient: client}).Select(t.Context(), "example.com:19133")
-	if !errors.Is(err, cause) || !errors.Is(err, ErrNoNetherNetEndpoint) || len(cache.entries) != 0 {
-		t.Fatalf("failed probe: %v, cache %v", err, cache.entries)
+	network := NetherNetHTTP{Probes: cache, HTTPClient: client}
+	if _, err := network.Select(t.Context(), "example.com:19133"); !errors.Is(err, cause) || !errors.Is(err, ErrNoNetherNetEndpoint) || len(cache.entries) != 0 {
+		t.Fatalf("failed Select: %v, cache %v", err, cache.entries)
+	}
+	if _, err := network.Status(t.Context(), "example.com:19133"); !errors.Is(err, cause) || !errors.Is(err, ErrNoNetherNetEndpoint) || len(cache.entries) != 0 {
+		t.Fatalf("failed Status: %v, cache %v", err, cache.entries)
 	}
 }
 
@@ -1256,33 +880,6 @@ func TestProbeCacheLateResultKeepsConcurrentAnswer(t *testing.T) {
 	}
 }
 
-// When nothing answers the probe the dial fails, even with RakNet on the port.
-func TestNetherNetHTTPNeverFallsBackToRakNet(t *testing.T) {
-	t.Parallel()
-	rakNet, err := (RakNet{}).Listen("127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Listen RakNet: %v", err)
-	}
-	t.Cleanup(func() { _ = rakNet.Close() })
-	go func() {
-		if conn, err := rakNet.Accept(); err == nil {
-			t.Error("dial fell back to RakNet")
-			_ = conn.Close()
-		}
-	}()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	conn, err := (NetherNetHTTP{NetherNet: openNetherNet}).DialContext(ctx, rakNet.Addr().String())
-	if err == nil {
-		_ = conn.Close()
-		t.Fatalf("dial succeeded with %T, want no NetherNet endpoint", conn)
-	}
-	if ctx.Err() != nil {
-		t.Fatalf("dial waited for its deadline: %v", err)
-	}
-}
-
 // A Dialer whose NetherNetHTTP finds no endpoint still names NetherNet as the failed transport.
 func TestDialerNamesNetherNetHTTPWhenNoEndpointAnswers(t *testing.T) {
 	t.Parallel()
@@ -1294,7 +891,7 @@ func TestDialerNamesNetherNetHTTPWhenNoEndpointAnswers(t *testing.T) {
 		if !ok {
 			t.Fatalf("%T: dial error = %v, want a TransportError", network, err)
 		}
-		if _, ok := transportErr.Network.(NetherNetHTTP); !ok || IsRakNet(transportErr.Network) {
+		if _, ok := transportErr.Network.(NetherNetHTTP); !ok {
 			t.Fatalf("%T: failed transport = %T, want NetherNetHTTP", network, transportErr.Network)
 		}
 		if !errors.Is(err, ErrNoNetherNetEndpoint) {
@@ -1303,21 +900,9 @@ func TestDialerNamesNetherNetHTTPWhenNoEndpointAnswers(t *testing.T) {
 	}
 }
 
-// rakNetPongServer returns the address of a RakNet listener that answers pings with pong.
-func rakNetPongServer(t *testing.T, pong string) string {
-	t.Helper()
-	listener, err := raknet.Listen("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	listener.PongData([]byte(pong))
-	return listener.Addr().String()
-}
-
-// A server that only answers NetherNet HTTP signaling reports the status its endpoint serves, and
+// A server that answers NetherNet HTTP signaling reports the status its endpoint serves, and
 // the probe answer is kept for the join.
-func TestAddressNetworkPingsNetherNetOnlyServer(t *testing.T) {
+func TestNetherNetHTTPPingsServer(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"name":"Unstable world","protocol":2225,"version":"1.26.60","level":"2","players":4,"maxPlayers":50,"gameType":0}`)
@@ -1328,7 +913,7 @@ func TestAddressNetworkPingsNetherNetOnlyServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	pong, err := AddressNetwork{Probes: probes}.PingContext(ctx, address)
+	pong, err := NetherNetHTTP{Probes: probes}.PingContext(ctx, address)
 	if err != nil {
 		t.Fatalf("PingContext: %v", err)
 	}
@@ -1345,84 +930,8 @@ func TestAddressNetworkPingsNetherNetOnlyServer(t *testing.T) {
 	}
 }
 
-// A server without NetherNet HTTP signaling answers over RakNet.
-func TestAddressNetworkPingsRakNetServer(t *testing.T) {
-	t.Parallel()
-	const want = "MCPE;RakNet only;2225;1.26.60;7;20;1;level;Survival;0;19132;19133;"
-	address := rakNetPongServer(t, want)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	pong, err := AddressNetwork{}.PingContext(ctx, address)
-	if err != nil {
-		t.Fatalf("PingContext: %v", err)
-	}
-	if string(pong) != want {
-		t.Fatalf("PingContext = %q, want the RakNet pong %q", pong, want)
-	}
-}
-
-// RakNet answers while the probe still waits on a server that accepts TCP and never responds.
-func TestAddressNetworkPingDoesNotWaitForTheProbe(t *testing.T) {
-	t.Parallel()
-	listener, err := raknet.Listen("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	listener.PongData([]byte("MCPE;Slow probe;2225;1.26.60;0;20;1;level;Survival;0;19132;19133;"))
-	tcp, err := net.Listen("tcp", listener.Addr().String())
-	if err != nil {
-		t.Skipf("TCP port of the RakNet listener is taken: %v", err)
-	}
-	t.Cleanup(func() { _ = tcp.Close() })
-	probes := &ProbeCache{}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	start := time.Now()
-	if _, err := (AddressNetwork{Probes: probes}).PingContext(ctx, listener.Addr().String()); err != nil {
-		t.Fatalf("PingContext: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed >= netherNetProbeTimeout {
-		t.Fatalf("PingContext took %v, want the RakNet answer before the probe times out", elapsed)
-	}
-	host, port := splitServerAddress(listener.Addr().String())
-	if entry := probes.lookup(probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}); entry != nil {
-		t.Fatalf("probe answer = %#v, want none stored for a probe the RakNet answer cut short", entry)
-	}
-}
-
-// A remembered RakNet answer pings over RakNet without probing again.
-func TestAddressNetworkPingSkipsProbeForRakNetAnswer(t *testing.T) {
-	t.Parallel()
-	address := rakNetPongServer(t, "MCPE;Cached;2225;1.26.60;0;20;1;level;Survival;0;19132;19133;")
-	var requests atomic.Int32
-	tcp, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Skipf("TCP port of the RakNet listener is taken: %v", err)
-	}
-	server := &httptest.Server{Listener: tcp, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-	})}}
-	server.Start()
-	t.Cleanup(server.Close)
-	host, port := splitServerAddress(address)
-	probes := &ProbeCache{}
-	probes.store(probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}, "", false)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	if _, err := (AddressNetwork{Probes: probes}).PingContext(ctx, address); err != nil {
-		t.Fatalf("PingContext: %v", err)
-	}
-	if got := requests.Load(); got != 0 {
-		t.Fatalf("PingContext sent %d probe requests, want none for a remembered RakNet answer", got)
-	}
-}
-
-// An endpoint that answers without a status, on a server with no RakNet listener, is no answer.
-func TestAddressNetworkPingFailsWithoutStatus(t *testing.T) {
+// An endpoint that answers without a status is no answer.
+func TestNetherNetHTTPPingFailsWithoutStatus(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{"", "{}", "null"} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1430,7 +939,7 @@ func TestAddressNetworkPingFailsWithoutStatus(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		pong, err := (AddressNetwork{}).PingContext(ctx, server.Listener.Addr().String())
+		pong, err := (NetherNetHTTP{}).PingContext(ctx, server.Listener.Addr().String())
 		cancel()
 		if err == nil {
 			t.Fatalf("PingContext with status body %q = %q, want an error for an empty status", body, pong)
@@ -1438,48 +947,16 @@ func TestAddressNetworkPingFailsWithoutStatus(t *testing.T) {
 	}
 }
 
-// An empty status does not beat the RakNet answer of the same server.
-func TestAddressNetworkPingPrefersRakNetOverEmptyStatus(t *testing.T) {
+// Cancelling a ping without a deadline ends it promptly.
+func TestNetherNetHTTPPingStopsWhenCancelled(t *testing.T) {
 	t.Parallel()
-	const want = "MCPE;Both;2225;1.26.60;1;20;1;level;Survival;0;19132;19133;"
-	address := rakNetPongServer(t, want)
-	tcp, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Skipf("TCP port of the RakNet listener is taken: %v", err)
-	}
-	server := &httptest.Server{Listener: tcp, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "{}")
-	})}}
-	server.Start()
-	t.Cleanup(server.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	pong, err := (AddressNetwork{}).PingContext(ctx, address)
-	if err != nil || string(pong) != want {
-		t.Fatalf("PingContext = %q, %v; want the RakNet pong %q", pong, err, want)
-	}
-}
-
-// Cancelling a ping without a deadline ends it, although a RakNet ping waits only for deadlines.
-func TestAddressNetworkPingStopsWhenCancelled(t *testing.T) {
-	t.Parallel()
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	tcp, err := net.Listen("tcp", conn.LocalAddr().String())
-	if err != nil {
-		t.Skipf("TCP port of the silent UDP socket is taken: %v", err)
-	}
-	t.Cleanup(func() { _ = tcp.Close() })
+	address := silentTCPAddress(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(100*time.Millisecond, cancel)
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := (AddressNetwork{}).PingContext(ctx, conn.LocalAddr().String())
+		_, err := (NetherNetHTTP{}).PingContext(ctx, address)
 		done <- err
 	}()
 	select {
@@ -1489,37 +966,6 @@ func TestAddressNetworkPingStopsWhenCancelled(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("PingContext kept waiting after its context was cancelled")
-	}
-}
-
-// A remembered RakNet answer that a failed ping went by is dropped, so a server that serves only
-// NetherNet is found by the next ping instead of staying offline until the answer expires.
-func TestAddressNetworkPingForgetsRakNetAnswerAfterFailure(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"name":"NetherNet only","protocol":2225,"version":"1.26.60","level":"2","players":1,"maxPlayers":10,"gameType":0}`)
-	}))
-	t.Cleanup(server.Close)
-	address := server.Listener.Addr().String()
-	host, port := splitServerAddress(address)
-	probes := &ProbeCache{}
-	probes.store(probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}, "", false)
-	network := AddressNetwork{Probes: probes}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	// The refused RakNet ping may drop the answer before or after the NetherNet side reads it, so
-	// the first ping may already find the endpoint.
-	_, _ = network.PingContext(ctx, address)
-	if entry := probes.lookup(probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}); entry != nil && entry.endpoint == "" {
-		t.Fatal("RakNet answer still remembered after a failed RakNet ping, want it dropped")
-	}
-	pong, err := network.PingContext(ctx, address)
-	if err != nil {
-		t.Fatalf("second PingContext: %v", err)
-	}
-	if got, err := ParsePongAdvertisement(pong); err != nil || got.MOTD != "NetherNet only" {
-		t.Fatalf("second PingContext advertised %+v, %v; want the endpoint's status", got, err)
 	}
 }
 
@@ -1559,22 +1005,22 @@ func TestProbeNetherNetSendsClientInfoQuery(t *testing.T) {
 }
 
 // The Dialer's client info fills the unset fields of ProbeClientInfo and leaves set ones alone.
-func TestAddressNetworkWithProbeClientInfo(t *testing.T) {
+func TestNetherNetHTTPWithProbeClientInfo(t *testing.T) {
 	t.Parallel()
 	dial := endpoint.ClientInfo{Version: "1.26.60", Protocol: 2225, Platform: 1}
-	if got := (AddressNetwork{}).withProbeClientInfo(dial).(AddressNetwork).ProbeClientInfo; got != dial {
+	if got := (NetherNetHTTP{}).withProbeClientInfo(dial).(NetherNetHTTP).ProbeClientInfo; got != dial {
 		t.Fatalf("unset ProbeClientInfo = %+v, want it filled with %+v", got, dial)
 	}
 	set := endpoint.ClientInfo{Version: "1.26.50", Protocol: 2200, Platform: 7}
-	if got := (AddressNetwork{ProbeClientInfo: set}).withProbeClientInfo(dial).(AddressNetwork).ProbeClientInfo; got != set {
+	if got := (NetherNetHTTP{ProbeClientInfo: set}).withProbeClientInfo(dial).(NetherNetHTTP).ProbeClientInfo; got != set {
 		t.Fatalf("configured ProbeClientInfo = %+v, want it kept as %+v", got, set)
 	}
 	partial := endpoint.ClientInfo{Version: "1.26.50"}
 	want := endpoint.ClientInfo{Version: "1.26.50", Protocol: 2225, Platform: 1}
-	if got := (AddressNetwork{ProbeClientInfo: partial}).withProbeClientInfo(dial).(AddressNetwork).ProbeClientInfo; got != want {
+	if got := (NetherNetHTTP{ProbeClientInfo: partial}).withProbeClientInfo(dial).(NetherNetHTTP).ProbeClientInfo; got != want {
 		t.Fatalf("partial ProbeClientInfo = %+v, want %+v", got, want)
 	}
-	if got := (AddressNetwork{ProbeClientInfo: partial}).probeClientInfo(); !got.Valid() {
+	if got := (NetherNetHTTP{ProbeClientInfo: partial}).probeClientInfo(); !got.Valid() {
 		t.Fatalf("partial ProbeClientInfo reports %+v, want every field set", got)
 	}
 }
@@ -1618,7 +1064,7 @@ func TestProbeCacheKeyIgnoresVersionAndPlatform(t *testing.T) {
 }
 
 // A server that refuses one protocol's probe is still probed for another sharing the cache.
-func TestAddressNetworkProbeCacheKeysByClientInfo(t *testing.T) {
+func TestNetherNetHTTPProbeCacheKeysByClientInfo(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("protocol") != "2225" {
@@ -1627,19 +1073,21 @@ func TestAddressNetworkProbeCacheKeysByClientInfo(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	probes := new(ProbeCache)
-	old := AddressNetwork{Probes: probes, ProbeClientInfo: endpoint.ClientInfo{Version: "1.26.50", Protocol: 2200, Platform: 1}}
-	if network, err := old.Select(t.Context(), server.Listener.Addr().String()); err != nil || !IsRakNet(network) {
-		t.Fatalf("outdated client Select = %T, %v; want RakNet", network, err)
+	old := NetherNetHTTP{Probes: probes, ProbeClientInfo: endpoint.ClientInfo{Version: "1.26.50", Protocol: 2200, Platform: 1}}
+	if network, err := old.Select(t.Context(), server.Listener.Addr().String()); !errors.Is(err, ErrNoNetherNetEndpoint) {
+		t.Fatalf("outdated client Select = %T, %v; want ErrNoNetherNetEndpoint", network, err)
 	}
 	current := old
 	current.ProbeClientInfo.Protocol = 2225
-	if network, err := current.Select(t.Context(), server.Listener.Addr().String()); err != nil || IsRakNet(network) {
+	if network, err := current.Select(t.Context(), server.Listener.Addr().String()); err != nil {
 		t.Fatalf("current client Select = %T, %v; want NetherNet", network, err)
+	} else if n, ok := network.(NetherNetHTTP); !ok || n.URL != server.URL {
+		t.Fatalf("current client Select = %#v, want NetherNetHTTP at %q", network, server.URL)
 	}
 }
 
 // The network ID the probe announces as its id is the one the NetherNet offer POSTs to.
-func TestAddressNetworkProbeIDReachesOfferPost(t *testing.T) {
+func TestNetherNetHTTPProbeIDReachesOfferPost(t *testing.T) {
 	t.Parallel()
 	signaling := endpoint.HandlerConfig{Logger: slog.New(slog.DiscardHandler)}.New()
 	t.Cleanup(func() { _ = signaling.Close() })
@@ -1680,7 +1128,7 @@ func TestAddressNetworkProbeIDReachesOfferPost(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	network := AddressNetwork{
+	network := NetherNetHTTP{
 		ProbeClientInfo: endpoint.ClientInfo{Version: "1.26.60", Protocol: 2225, Platform: 1},
 		NetherNet:       openNetherNet,
 	}
@@ -1736,7 +1184,7 @@ func TestDialerFillsProbeClientInfo(t *testing.T) {
 			defer cancel()
 			d := Dialer{Protocol: DefaultProtocol, ClientData: login.ClientData{GameVersion: test.gameVersion, DeviceOS: test.deviceOS}}
 			go func() {
-				if conn, err := d.DialContextNetwork(ctx, AddressNetwork{}, server.Listener.Addr().String()); err == nil {
+				if conn, err := d.DialContextNetwork(ctx, NetherNetHTTP{}, server.Listener.Addr().String()); err == nil {
 					_ = conn.Close()
 				}
 			}()
@@ -1763,8 +1211,8 @@ func TestDialerFillsProbeClientInfo(t *testing.T) {
 	}
 }
 
-// An AddressNetwork with no ProbeClientInfo reports DefaultProtocol on Android on the status ping.
-func TestAddressNetworkPingReportsDefaultClientInfo(t *testing.T) {
+// A NetherNetHTTP with no ProbeClientInfo reports DefaultProtocol on Android on the status ping.
+func TestNetherNetHTTPPingReportsDefaultClientInfo(t *testing.T) {
 	t.Parallel()
 	got := make(chan url.Values, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1778,7 +1226,7 @@ func TestAddressNetworkPingReportsDefaultClientInfo(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	go func() { _, _ = (AddressNetwork{}).PingContext(ctx, server.Listener.Addr().String()) }()
+	go func() { _, _ = (NetherNetHTTP{}).PingContext(ctx, server.Listener.Addr().String()) }()
 	select {
 	case q := <-got:
 		want := map[string]string{
@@ -1836,7 +1284,7 @@ func TestProbeNetherNetFallsBackToAnAnswerWithoutStatus(t *testing.T) {
 }
 
 // A remembered endpoint that served a status and now answers without one no longer counts.
-func TestAddressNetworkDropsRememberedEndpointThatLostItsStatus(t *testing.T) {
+func TestNetherNetHTTPDropsRememberedEndpointThatLostItsStatus(t *testing.T) {
 	t.Parallel()
 	var website atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1847,19 +1295,25 @@ func TestAddressNetworkDropsRememberedEndpointThatLostItsStatus(t *testing.T) {
 		answerStatus(w)
 	}))
 	t.Cleanup(server.Close)
-	network := AddressNetwork{Probes: new(ProbeCache)}
+	probes := new(ProbeCache)
+	network := NetherNetHTTP{Probes: probes}
 	address := server.Listener.Addr().String()
-	if selected, err := network.Select(t.Context(), address); err != nil || IsRakNet(selected) {
+	host, port := splitServerAddress(address)
+	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
+	if selected, err := network.Select(t.Context(), address); err != nil {
 		t.Fatalf("first Select = %T, %v; want NetherNet", selected, err)
 	}
 	website.Store(true)
-	if selected, err := network.Select(t.Context(), address); err != nil || !IsRakNet(selected) {
-		t.Fatalf("Select after the status went away = %T, %v; want RakNet", selected, err)
+	if selected, err := network.Select(t.Context(), address); !errors.Is(err, ErrNoNetherNetEndpoint) {
+		t.Fatalf("Select after the status went away = %T, %v; want ErrNoNetherNetEndpoint", selected, err)
+	}
+	if entry := probes.lookup(key); entry != nil {
+		t.Fatalf("remembered entry = %+v, want none after endpoint stopped serving status", entry)
 	}
 }
 
 // A remembered endpoint that served a status and now sets none is probed for afresh and kept as such.
-func TestAddressNetworkReprobesRememberedEndpointThatSetsNoStatus(t *testing.T) {
+func TestNetherNetHTTPReprobesRememberedEndpointThatSetsNoStatus(t *testing.T) {
 	t.Parallel()
 	var empty atomic.Bool
 	var requests atomic.Int32
@@ -1871,7 +1325,7 @@ func TestAddressNetworkReprobesRememberedEndpointThatSetsNoStatus(t *testing.T) 
 	}))
 	t.Cleanup(server.Close)
 	probes := new(ProbeCache)
-	network := AddressNetwork{Probes: probes}
+	network := NetherNetHTTP{Probes: probes}
 	address := server.Listener.Addr().String()
 	host, port := splitServerAddress(address)
 	if _, err := network.Select(t.Context(), address); err != nil {
@@ -1879,7 +1333,7 @@ func TestAddressNetworkReprobesRememberedEndpointThatSetsNoStatus(t *testing.T) 
 	}
 	empty.Store(true)
 	requests.Store(0)
-	if selected, err := network.Select(t.Context(), address); err != nil || IsRakNet(selected) {
+	if selected, err := network.Select(t.Context(), address); err != nil {
 		t.Fatalf("Select = %T, %v; want NetherNet", selected, err)
 	}
 	if n := requests.Load(); n != 2 {
@@ -1890,7 +1344,7 @@ func TestAddressNetworkReprobesRememberedEndpointThatSetsNoStatus(t *testing.T) 
 	}
 }
 
-// A website's page is no answer, so a RakNet server whose domain serves one is still joined over RakNet.
+// A website's page is no answer, so a domain serving only a website is not mistaken for an endpoint.
 func TestProbeNetherNetIgnoresAWebsite(t *testing.T) {
 	t.Parallel()
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("<html></html>")) }))
@@ -1901,7 +1355,7 @@ func TestProbeNetherNetIgnoresAWebsite(t *testing.T) {
 }
 
 // A remembered endpoint that first answered empty and now serves a status is remembered as serving one.
-func TestAddressNetworkUpgradesRememberedEndpointThatGainsAStatus(t *testing.T) {
+func TestNetherNetHTTPUpgradesRememberedEndpointThatGainsAStatus(t *testing.T) {
 	t.Parallel()
 	var serving atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1911,13 +1365,13 @@ func TestAddressNetworkUpgradesRememberedEndpointThatGainsAStatus(t *testing.T) 
 	}))
 	t.Cleanup(server.Close)
 	probes := new(ProbeCache)
-	network := AddressNetwork{Probes: probes}
+	network := NetherNetHTTP{Probes: probes}
 	address := server.Listener.Addr().String()
 	host, port := splitServerAddress(address)
 	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
 	for _, want := range []bool{false, true} {
 		serving.Store(want)
-		if selected, err := network.Select(t.Context(), address); err != nil || IsRakNet(selected) {
+		if selected, err := network.Select(t.Context(), address); err != nil {
 			t.Fatalf("Select = %T, %v; want NetherNet", selected, err)
 		}
 		if entry := probes.lookup(key); entry == nil || entry.status != want {
@@ -1945,7 +1399,7 @@ func TestParseProbeStatusClassifiesBodies(t *testing.T) {
 }
 
 // A status check asks only the endpoint an earlier probe found, as vanilla does on its next join.
-func TestAddressNetworkStatusAsksTheRememberedEndpoint(t *testing.T) {
+func TestNetherNetHTTPStatusAsksTheRememberedEndpoint(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1958,7 +1412,7 @@ func TestAddressNetworkStatusAsksTheRememberedEndpoint(t *testing.T) {
 	probes := &ProbeCache{}
 	probes.store(probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}, server.URL, true)
 
-	status, err := AddressNetwork{Probes: probes}.Status(t.Context(), address)
+	status, err := NetherNetHTTP{Probes: probes}.Status(t.Context(), address)
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
@@ -1967,34 +1421,8 @@ func TestAddressNetworkStatusAsksTheRememberedEndpoint(t *testing.T) {
 	}
 }
 
-// A status check probes past a RakNet answer, such as a join's fallback, and neither replaces nor stores one.
-func TestAddressNetworkStatusIgnoresRememberedRakNet(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answerStatus(w) }))
-	t.Cleanup(server.Close)
-	address := server.Listener.Addr().String()
-	host, port := splitServerAddress(address)
-	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
-	probes := &ProbeCache{}
-	probes.store(key, "", false)
-	network := AddressNetwork{Probes: probes, probeHeadStart: 20 * time.Millisecond}
-
-	if _, err := network.Status(t.Context(), address); err != nil {
-		t.Fatalf("Status: %v", err)
-	}
-	if entry := probes.lookup(key); entry == nil || entry.endpoint != "" {
-		t.Fatalf("probe answer = %#v, want the remembered RakNet answer", entry)
-	}
-	if _, err := (AddressNetwork{Probes: probes, probeTimeout: 200 * time.Millisecond}).Status(t.Context(), closedTCPAddress(t)); !errors.Is(err, ErrNoNetherNetEndpoint) {
-		t.Fatalf("Status of a closed port = %v, want ErrNoNetherNetEndpoint", err)
-	}
-	if got := len(probes.entries); got != 1 {
-		t.Fatalf("cache holds %d answers, want only the remembered RakNet answer", got)
-	}
-}
-
 // A remembered endpoint that stops answering is forgotten, so the next check finds where the server moved.
-func TestAddressNetworkStatusForgetsAFailedEndpoint(t *testing.T) {
+func TestNetherNetHTTPStatusForgetsAFailedEndpoint(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answerStatus(w) }))
 	t.Cleanup(server.Close)
@@ -2003,7 +1431,7 @@ func TestAddressNetworkStatusForgetsAFailedEndpoint(t *testing.T) {
 	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
 	probes := &ProbeCache{}
 	probes.store(key, "http://"+closedTCPAddress(t), true)
-	network := AddressNetwork{Probes: probes, probeHeadStart: 20 * time.Millisecond}
+	network := NetherNetHTTP{Probes: probes, probeHeadStart: 20 * time.Millisecond}
 
 	if _, err := network.Status(t.Context(), address); !errors.Is(err, ErrNoNetherNetEndpoint) {
 		t.Fatalf("first Status = %v, want ErrNoNetherNetEndpoint", err)
@@ -2017,7 +1445,7 @@ func TestAddressNetworkStatusForgetsAFailedEndpoint(t *testing.T) {
 }
 
 // An endpoint that set no status is not remembered, so a later check finds another that answers with one.
-func TestAddressNetworkStatusFindsAStatusPastAnEmptyAnswer(t *testing.T) {
+func TestNetherNetHTTPStatusFindsAStatusPastAnEmptyAnswer(t *testing.T) {
 	t.Parallel()
 	var ready atomic.Bool
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -2029,7 +1457,7 @@ func TestAddressNetworkStatusFindsAStatusPastAnEmptyAnswer(t *testing.T) {
 		}
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})}
-	network := AddressNetwork{HTTPClient: client, Probes: &ProbeCache{}, probeHeadStart: 20 * time.Millisecond}
+	network := NetherNetHTTP{HTTPClient: client, Probes: &ProbeCache{}, probeHeadStart: 20 * time.Millisecond}
 	const address = "status.test:25000"
 
 	if _, err := network.Status(t.Context(), address); !errors.Is(err, errNoStatus) {
@@ -2042,7 +1470,7 @@ func TestAddressNetworkStatusFindsAStatusPastAnEmptyAnswer(t *testing.T) {
 }
 
 // A status found past a remembered endpoint without one leaves that endpoint for joins to dial.
-func TestAddressNetworkStatusKeepsARememberedEmptyAnswer(t *testing.T) {
+func TestNetherNetHTTPStatusKeepsARememberedEmptyAnswer(t *testing.T) {
 	t.Parallel()
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		body := ""
@@ -2056,12 +1484,73 @@ func TestAddressNetworkStatusKeepsARememberedEmptyAnswer(t *testing.T) {
 	key := probeKey{host: host, port: port, protocol: int(DefaultProtocol.ID())}
 	probes := &ProbeCache{}
 	remembered := probes.store(key, "https://status.test:25000", false)
-	network := AddressNetwork{HTTPClient: client, Probes: probes, probeHeadStart: 20 * time.Millisecond}
+	network := NetherNetHTTP{HTTPClient: client, Probes: probes, probeHeadStart: 20 * time.Millisecond}
 
 	if status, err := network.Status(t.Context(), address); err != nil || status.ServerName != "server" {
 		t.Fatalf("Status = %+v, %v; want the HTTP endpoint's status", status, err)
 	}
 	if entry := probes.lookup(key); entry != remembered {
 		t.Fatalf("probe answer = %#v, want the remembered endpoint %#v", entry, remembered)
+	}
+}
+
+// When URL is set, Status and PingContext query it directly without probing address or modifying Probes.
+func TestNetherNetHTTPStatusAndPingUseConfiguredURL(t *testing.T) {
+	t.Parallel()
+	configured := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/base/v1/join" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"name":"Configured server","protocol":2225,"version":"1.26.60","level":"world","players":3,"maxPlayers":40,"gameType":0}`)
+	}))
+	t.Cleanup(configured.Close)
+
+	var otherRequests atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherRequests.Add(1)
+		_, _ = io.WriteString(w, `{"name":"Wrong server","protocol":2225,"version":"1.26.60","level":"other","players":99,"maxPlayers":100,"gameType":0}`)
+	}))
+	t.Cleanup(other.Close)
+
+	probes := &ProbeCache{}
+	network := NetherNetHTTP{URL: configured.URL + "/base", Probes: probes}
+	for _, address := range []string{"", closedTCPAddress(t), other.Listener.Addr().String()} {
+		status, err := network.Status(t.Context(), address)
+		if err != nil {
+			t.Fatalf("Status(%q): %v", address, err)
+		}
+		if status.ServerName != "Configured server" || status.PlayerCount != 3 || status.MaxPlayerCount != 40 {
+			t.Fatalf("Status(%q) = %+v, want Configured server", address, status)
+		}
+		pong, err := network.PingContext(t.Context(), address)
+		if err != nil {
+			t.Fatalf("PingContext(%q): %v", address, err)
+		}
+		got, err := ParsePongAdvertisement(pong)
+		if err != nil {
+			t.Fatalf("ParsePongAdvertisement(%q): %v", pong, err)
+		}
+		if got.MOTD != "Configured server" || got.PlayerCount != 3 || got.MaxPlayerCount != 40 {
+			t.Fatalf("PingContext(%q) = %+v, want Configured server", address, got)
+		}
+	}
+	if got := otherRequests.Load(); got != 0 {
+		t.Fatalf("address server received %d requests, want 0", got)
+	}
+	if got := len(probes.entries); got != 0 {
+		t.Fatalf("Probes holds %d entries, want 0", got)
+	}
+
+	cause := errors.New("endpoint refused")
+	failing := NetherNetHTTP{
+		URL:        "https://endpoint.example.test/base",
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, cause })},
+	}
+	if _, err := failing.Status(t.Context(), other.Listener.Addr().String()); !errors.Is(err, ErrNoNetherNetEndpoint) || !errors.Is(err, cause) {
+		t.Fatalf("failing Status = %v, want ErrNoNetherNetEndpoint wrapping %v", err, cause)
+	}
+	if _, err := failing.PingContext(t.Context(), other.Listener.Addr().String()); !errors.Is(err, ErrNoNetherNetEndpoint) || !errors.Is(err, cause) {
+		t.Fatalf("failing PingContext = %v, want ErrNoNetherNetEndpoint wrapping %v", err, cause)
 	}
 }

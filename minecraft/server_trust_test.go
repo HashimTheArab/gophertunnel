@@ -214,11 +214,11 @@ func dialWithTrust(t *testing.T, address string, trust ServerTrust) (net.Conn, e
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	return (AddressNetwork{ServerTrust: trust, NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}}).DialContext(ctx, address)
+	return (NetherNetHTTP{ServerTrust: trust, NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}}).DialContext(ctx, address)
 }
 
 // The prompt names the probed URL, Trust joins, and the trusted key makes the next join silent.
-func TestAddressNetworkAsksServerTrustWithTheProbedURL(t *testing.T) {
+func TestNetherNetHTTPAsksServerTrustWithTheProbedURL(t *testing.T) {
 	address := trustListener(t, nil)
 	confirm := &confirmRecorder{answer: true}
 	trust := &FirstUseTrust{Store: new(memoryTrustStore), Confirm: confirm.confirm}
@@ -234,7 +234,7 @@ func TestAddressNetworkAsksServerTrustWithTheProbedURL(t *testing.T) {
 	}
 }
 
-func TestAddressNetworkDeclinedServerTrustFailsTheDial(t *testing.T) {
+func TestNetherNetHTTPDeclinedServerTrustFailsTheDial(t *testing.T) {
 	address := trustListener(t, nil)
 	conn, err := dialWithTrust(t, address, &FirstUseTrust{Confirm: (&confirmRecorder{}).confirm})
 	if conn != nil {
@@ -246,7 +246,7 @@ func TestAddressNetworkDeclinedServerTrustFailsTheDial(t *testing.T) {
 }
 
 // With ServerTrust set, a server that presents no identity is refused without asking.
-func TestAddressNetworkServerTrustRefusesIdentitylessServers(t *testing.T) {
+func TestNetherNetHTTPServerTrustRefusesIdentitylessServers(t *testing.T) {
 	address := trustListener(t, func(line string) (string, bool) {
 		return line, !strings.HasPrefix(line, "a=identity:")
 	})
@@ -260,104 +260,12 @@ func TestAddressNetworkServerTrustRefusesIdentitylessServers(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	open := AddressNetwork{NetherNet: NetherNet{Dialer: nethernet.Dialer{AllowIdentitylessServer: true}, Log: slog.New(slog.DiscardHandler)}}
+	open := NetherNetHTTP{NetherNet: NetherNet{Dialer: nethernet.Dialer{AllowIdentitylessServer: true}, Log: slog.New(slog.DiscardHandler)}}
 	conn, err = open.DialContext(ctx, address)
 	if err != nil {
 		t.Fatalf("identityless server refused without ServerTrust too: %v", err)
 	}
 	_ = conn.Close()
-}
-
-// An identityless server refused under ServerTrust is probed again, never joined over RakNet
-// instead, even with RakNetAfterNetherNetFailure.
-func TestAddressNetworkIdentitylessServerIsNotJoinedOverRakNet(t *testing.T) {
-	address := trustListener(t, func(line string) (string, bool) {
-		return line, !strings.HasPrefix(line, "a=identity:")
-	})
-	network := AddressNetwork{
-		ServerTrust:                 &FirstUseTrust{Confirm: (&confirmRecorder{answer: true}).confirm},
-		NetherNet:                   NetherNet{Log: slog.New(slog.DiscardHandler)},
-		Probes:                      &ProbeCache{},
-		RakNetAfterNetherNetFailure: true,
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	if conn, err := network.DialContext(ctx, address); err == nil {
-		_ = conn.Close()
-		t.Fatal("identityless server accepted under ServerTrust")
-	}
-	selected, err := network.Select(ctx, address)
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if IsRakNet(selected) {
-		t.Fatal("refused identityless server chosen for RakNet, want it probed again")
-	}
-}
-
-// A server whose identity token the configured verifier fails to check, even with a network error,
-// is probed again rather than joined over RakNet.
-func TestAddressNetworkFailedIdentityVerificationIsNotJoinedOverRakNet(t *testing.T) {
-	address := trustListener(t, nil)
-	verifyErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
-	network := AddressNetwork{
-		NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler), Dialer: nethernet.Dialer{
-			VerifyServerIdentity: func(context.Context, *nethernet.RemoteIdentity) (*ecdsa.PublicKey, error) { return nil, verifyErr },
-		}},
-		Probes:                      &ProbeCache{},
-		RakNetAfterNetherNetFailure: true,
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	if conn, err := network.DialContext(ctx, address); !errors.Is(err, verifyErr) {
-		if conn != nil {
-			_ = conn.Close()
-		}
-		t.Fatalf("dial error = %v, want the verifier's error", err)
-	}
-	selected, err := network.Select(ctx, address)
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if IsRakNet(selected) {
-		t.Fatal("server failing identity verification chosen for RakNet, want it probed again")
-	}
-}
-
-// deadlineTrust accepts every server, but only once the dial's deadline has passed.
-type deadlineTrust struct{}
-
-func (deadlineTrust) TrustServer(ctx context.Context, _ string, _ *ecdsa.PublicKey) (bool, error) {
-	<-ctx.Done()
-	return true, nil
-}
-
-// A server reached and trusted only after the dial ran out of time is probed again, not joined over
-// RakNet: the deadline passed during trust, not while connecting.
-func TestAddressNetworkTrustOutlastingTheDialIsNotJoinedOverRakNet(t *testing.T) {
-	address := trustListener(t, nil)
-	network := AddressNetwork{
-		ServerTrust:                 deadlineTrust{},
-		NetherNet:                   NetherNet{Log: slog.New(slog.DiscardHandler)},
-		Probes:                      &ProbeCache{},
-		RakNetAfterNetherNetFailure: true,
-		trustRedialAfter:            time.Minute,
-	}
-	dialCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	if conn, err := network.DialContext(dialCtx, address); !errors.Is(err, context.DeadlineExceeded) {
-		if conn != nil {
-			_ = conn.Close()
-		}
-		t.Fatalf("dial error = %v, want the deadline that passed during trust", err)
-	}
-	selected, err := network.Select(t.Context(), address)
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if IsRakNet(selected) {
-		t.Fatal("server reached before the deadline chosen for RakNet, want it probed again")
-	}
 }
 
 type slowTrust struct {
@@ -373,12 +281,12 @@ func (s *slowTrust) TrustServer(context.Context, string, *ecdsa.PublicKey) (bool
 
 // A trust decision returning after the server's negotiation window is followed by one fresh
 // negotiation that does not ask again.
-func TestAddressNetworkRedialsAfterASlowTrustDecision(t *testing.T) {
+func TestNetherNetHTTPRedialsAfterASlowTrustDecision(t *testing.T) {
 	address := trustListener(t, nil)
 	trust := &slowTrust{delay: 200 * time.Millisecond}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	network := AddressNetwork{ServerTrust: trust, NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}, trustRedialAfter: 50 * time.Millisecond}
+	network := NetherNetHTTP{ServerTrust: trust, NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}, trustRedialAfter: 50 * time.Millisecond}
 	conn, err := network.DialContext(ctx, address)
 	if err != nil {
 		t.Fatalf("dial after a slow decision: %v", err)
@@ -391,7 +299,7 @@ func TestAddressNetworkRedialsAfterASlowTrustDecision(t *testing.T) {
 
 // An identity whose fingerprint assertion does not verify fails the dial before trust is asked, so
 // a replayed token is never stored.
-func TestAddressNetworkNeverTrustsAnUnverifiedIdentity(t *testing.T) {
+func TestNetherNetHTTPNeverTrustsAnUnverifiedIdentity(t *testing.T) {
 	address := trustListener(t, func(line string) (string, bool) {
 		encoded, ok := strings.CutPrefix(line, "a=identity:")
 		if !ok {
@@ -437,11 +345,11 @@ func (c cancellingTrust) TrustServer(context.Context, string, *ecdsa.PublicKey) 
 }
 
 // A dial whose context ends while trust is decided returns the context's error, not a connection.
-func TestAddressNetworkDialEndsWithItsContextDuringTrust(t *testing.T) {
+func TestNetherNetHTTPDialEndsWithItsContextDuringTrust(t *testing.T) {
 	address := trustListener(t, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	network := AddressNetwork{ServerTrust: cancellingTrust{cancel}, NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}}
+	network := NetherNetHTTP{ServerTrust: cancellingTrust{cancel}, NetherNet: NetherNet{Log: slog.New(slog.DiscardHandler)}}
 	conn, err := network.DialContext(ctx, address)
 	if conn != nil {
 		_ = conn.Close()
@@ -462,7 +370,7 @@ func (c *keyedConn) Close() error                { c.closed = true; return nil }
 
 // A redial that meets a different key asks about it, and a slow answer redials again rather than
 // returning the stale connection.
-func TestAddressNetworkRedialsWhileNewKeysAreDecidedSlowly(t *testing.T) {
+func TestNetherNetHTTPRedialsWhileNewKeysAreDecidedSlowly(t *testing.T) {
 	first, second := newServerKey(t), newServerKey(t)
 	conns := []*keyedConn{{key: first}, {key: second}, {key: second}}
 	trust := &slowTrust{delay: 20 * time.Millisecond}

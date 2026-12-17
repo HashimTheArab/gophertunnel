@@ -19,70 +19,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/df-mc/go-nethernet"
 	"github.com/df-mc/go-nethernet/endpoint"
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 )
 
-// AddressNetwork is a Network for a server named by host:port. Like the vanilla client joining
-// such a server, it probes the address for NetherNet HTTP signaling and dials NetherNet when the
-// probe succeeds, RakNet otherwise. Vanilla probes on every join; set Probes to reuse answers.
-type AddressNetwork struct {
-	// RakNet dials servers that do not answer the probe.
-	RakNet RakNet
-	// NetherNet configures NetherNet dials. Its Signaling and DialSignaling are replaced by HTTP
-	// signaling to the probed endpoint.
-	NetherNet NetherNet
-	// HTTPClient sends the probe and signaling requests; nil uses http.DefaultTransport.
-	// Redirects are never followed.
-	HTTPClient *http.Client
-	// ServerTrust, when set, decides whether to join a NetherNet server once it has proved its
-	// identity; servers without an identity are then refused, as in vanilla. A decision slow enough
-	// for the server to drop the idle connection is followed by one silent redial.
-	ServerTrust ServerTrust
-	// Probes, when set, reuses probe answers, keyed by the reported protocol. Answers can depend on
-	// HTTPClient, so share a cache only between networks whose clients reach servers the same way.
-	// When nil, every dial probes.
-	Probes *ProbeCache
-	// RakNetAfterNetherNetFailure makes a NetherNet dial that never reached the server, by timing
-	// out or failing to connect to signaling, store a RakNet answer in Probes until it expires or
-	// fails too. Any other failure, such as a refused identity or a server error, is probed again,
-	// as vanilla probes again after every failure.
-	RakNetAfterNetherNetFailure bool
-	// ProbeClientInfo is reported on the probe, as the vanilla client reports its own, by joins and
-	// pings alike. A Dialer fills its unset fields from the dial; any still unset report
-	// DefaultProtocol on Android.
-	ProbeClientInfo endpoint.ClientInfo
-
-	probeHeadStart   time.Duration // overrides HTTPProbeHeadStart in tests
-	probeTimeout     time.Duration // overrides netherNetProbeTimeout in tests
-	trustRedialAfter time.Duration // overrides trustRedialAfter in tests
-}
-
-// probeClientInfo returns ProbeClientInfo with each unset field reporting DefaultProtocol on Android,
-// so the probe never carries the partial info servers refuse.
-func (n AddressNetwork) probeClientInfo() endpoint.ClientInfo {
-	return fillClientInfo(n.ProbeClientInfo, defaultProbeClientInfo())
-}
-
-// defaultProbeClientInfo is the info a probe reports when no dial supplies it.
-func defaultProbeClientInfo() endpoint.ClientInfo {
-	return endpoint.ClientInfo{Version: DefaultProtocol.Ver(), Protocol: int(DefaultProtocol.ID()), Platform: int(protocol.DeviceAndroid)}
-}
-
-// withProbeClientInfo returns n reporting info in the fields of ProbeClientInfo left unset.
-func (n AddressNetwork) withProbeClientInfo(info endpoint.ClientInfo) transportSelector {
-	n.ProbeClientInfo = fillClientInfo(n.ProbeClientInfo, info)
-	return n
-}
-
-// fillClientInfo returns info with each unset field taken from fallback.
-func fillClientInfo(info, fallback endpoint.ClientInfo) endpoint.ClientInfo {
-	return endpoint.ClientInfo{Version: cmp.Or(info.Version, fallback.Version), Protocol: cmp.Or(info.Protocol, fallback.Protocol), Platform: cmp.Or(info.Platform, fallback.Platform)}
-}
-
-// netherNetProbeTimeout bounds the whole probe, after which the join goes over RakNet. Vanilla
-// waits up to a minute; a shorter bound keeps that fallback quick.
+// netherNetProbeTimeout bounds the whole probe.
 const netherNetProbeTimeout = 6 * time.Second
 
 // HTTPProbeHeadStart is how long the HTTPS batch runs alone at most before HTTP is asked too, as
@@ -93,14 +34,13 @@ const HTTPProbeHeadStart = 3 * time.Second
 // no port.
 const defaultServerPort = 19132
 
-// transportSelector is a Network that chooses the transport to dial an address with.
+// transportSelector is a Network that resolves its endpoint per address.
 type transportSelector interface {
 	Select(ctx context.Context, address string) (Network, error)
 }
 
-// TransportError is a failed Dialer dial on a network that picks its transport per address, such
-// as AddressNetwork. Network is the transport picked, which IsRakNet tells apart from NetherNet.
-// A net.Error cause, such as a timeout, is found through Unwrap with errors.As.
+// TransportError is a failed Dialer dial on a network that resolves its transport per address, such
+// as NetherNetHTTP. A net.Error cause, such as a timeout, is found through Unwrap with errors.As.
 type TransportError struct {
 	Network Network
 	Err     error
@@ -112,96 +52,24 @@ func (e *TransportError) Error() string { return e.Err.Error() }
 // Unwrap ...
 func (e *TransportError) Unwrap() error { return e.Err }
 
-// Select returns the network to dial address with: RakNet, or NetherNet bound to the endpoint
-// that answered the probe. It fails only when ctx ends first.
-func (n AddressNetwork) Select(ctx context.Context, address string) (Network, error) {
-	choice, _, probeClient, err := n.resolveProbe(ctx, address, probeAny)
-	if err != nil {
-		return nil, err
-	}
-	if probeClient == nil {
-		return probedRakNet{RakNet: n.RakNet, choice: choice}, nil
-	}
-	return NetherNetHTTP{URL: choice.entry.endpoint, NetherNet: n.NetherNet, HTTPClient: n.HTTPClient, ServerTrust: n.ServerTrust, trustRedialAfter: n.trustRedialAfter, choice: choice, rakNetAfterFailure: n.RakNetAfterNetherNetFailure, probeClient: probeClient}, nil
+// defaultProbeClientInfo is the info a probe reports when no dial supplies it.
+func defaultProbeClientInfo() endpoint.ClientInfo {
+	return endpoint.ClientInfo{Version: DefaultProtocol.Ver(), Protocol: int(DefaultProtocol.ID()), Platform: int(protocol.DeviceAndroid)}
+}
+
+// fillClientInfo returns info with each unset field taken from fallback.
+func fillClientInfo(info, fallback endpoint.ClientInfo) endpoint.ClientInfo {
+	return endpoint.ClientInfo{Version: cmp.Or(info.Version, fallback.Version), Protocol: cmp.Or(info.Protocol, fallback.Protocol), Platform: cmp.Or(info.Platform, fallback.Platform)}
 }
 
 type probeMode uint8
 
 const (
-	probeAny probeMode = iota
+	probeHTTPOnly probeMode = iota
 	probeStatus
-	probeHTTPOnly
 )
 
-// resolveProbe rechecks a remembered URL with the client whose network ID the offer must reuse.
-// Only probeAny can select or remember RakNet.
-func (n AddressNetwork) resolveProbe(ctx context.Context, address string, mode probeMode) (choice probeChoice, body []byte, probeClient *endpoint.Client, err error) {
-	info := n.probeClientInfo()
-	host, port := splitServerAddress(address)
-	choice = rememberedChoice(n.Probes, host, port, info)
-	if mode == probeAny && choice.rakNet() {
-		return choice, nil, nil, nil
-	}
-	if choice.rakNet() || mode == probeStatus && choice.entry != nil && !choice.entry.status {
-		// Probe past an incompatible answer without disturbing the dial that stored it.
-		choice.cache, choice.entry = nil, nil
-	}
-	batches := probeBatches(host, port)
-	if choice.entry != nil {
-		batches = [][]string{{choice.entry.endpoint}}
-	}
-	client := probeHTTPClient(n.HTTPClient)
-	probeClient = endpoint.ClientConfig{HTTPClient: client, Logger: n.NetherNet.Log, ClientInfo: info}.New()
-	found, body, status, err := n.probe(ctx, client, batches, probeClient)
-	switch {
-	case choice.entry == nil:
-	case err == nil && status && !choice.entry.status:
-		choice = choice.replace(&probeEntry{endpoint: found, status: true, expires: choice.entry.expires})
-	case errors.Is(err, errNotStatus) || err == nil && !status && choice.entry.status:
-		// The remembered endpoint answers with less than it did, such as a website's page.
-		choice = choice.replace(nil)
-		found, body, status, err = n.probe(ctx, client, probeBatches(host, port), probeClient)
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return choice, nil, nil, ctx.Err()
-		}
-		if mode == probeHTTPOnly {
-			return choice.replace(nil), nil, nil, fmt.Errorf("%w at %s: %w", ErrNoNetherNetEndpoint, address, err)
-		}
-		if mode == probeStatus {
-			return choice.replace(nil), nil, nil, nil
-		}
-		if choice.entry == nil {
-			choice.entry = n.Probes.store(choice.key, "", false)
-		}
-		return choice, nil, nil, nil
-	}
-	if choice.entry == nil {
-		if mode == probeStatus && !status {
-			// An endpoint without a status would hide one with it.
-			choice.cache = nil
-		}
-		choice.entry = choice.cache.store(choice.key, found, status)
-	}
-	return choice, body, probeClient, nil
-}
-
-// rememberedChoice returns the answer cache remembers for host and port probed with info, with a
-// nil entry when it has none. Vanilla keys its probe cache by the lower-cased host and the port
-// exactly as given; the protocol is part of the key because a server may refuse outdated ones.
-func rememberedChoice(cache *ProbeCache, host string, port uint16, info endpoint.ClientInfo) probeChoice {
-	choice := probeChoice{cache: cache, key: probeKey{host: strings.ToLower(host), port: port, protocol: info.Protocol}}
-	choice.entry = cache.lookup(choice.key)
-	return choice
-}
-
-// probe runs probeNetherNet with the package timings unless a test overrides them.
-func (n AddressNetwork) probe(ctx context.Context, client *http.Client, batches [][]string, probeClient *endpoint.Client) (string, []byte, bool, error) {
-	return probeNetherNet(ctx, client, batches, cmp.Or(n.probeHeadStart, HTTPProbeHeadStart), cmp.Or(n.probeTimeout, netherNetProbeTimeout), probeClient)
-}
-
-// probeCacheTTL bounds how long a probe answer is reused, so a server that changes transport
+// probeCacheTTL bounds how long a probe answer is reused, so a server that changes endpoint
 // without failing dials on the old one is picked up again.
 const probeCacheTTL = 10 * time.Minute
 
@@ -218,7 +86,7 @@ type probeKey struct {
 	protocol int // the protocol the probe reported
 }
 
-// probeEntry is one probe answer: a NetherNet endpoint, or "" for RakNet.
+// probeEntry is one probe answer: a NetherNet HTTP endpoint URL.
 type probeEntry struct {
 	endpoint string
 	status   bool // the endpoint answered with a status, not only some 2xx
@@ -269,26 +137,20 @@ type probeChoice struct {
 	entry *probeEntry
 }
 
-// rakNet reports whether the answer is a remembered RakNet answer.
-func (p probeChoice) rakNet() bool {
-	return p.entry != nil && p.entry.endpoint == ""
+// rememberedChoice returns the answer cache remembers for host and port probed with info, with a
+// nil entry when it has none. Vanilla keys its probe cache by the lower-cased host and the port
+// exactly as given; the protocol is part of the key because a server may refuse outdated ones.
+func rememberedChoice(cache *ProbeCache, host string, port uint16, info endpoint.ClientInfo) probeChoice {
+	choice := probeChoice{cache: cache, key: probeKey{host: strings.ToLower(host), port: port, protocol: info.Protocol}}
+	choice.entry = cache.lookup(choice.key)
+	return choice
 }
 
 // forgetAfter drops the answer after any failed dial, so the next Select probes again. An answer
 // stored since by another Select is kept.
 func (p probeChoice) forgetAfter(err error) {
-	p.replaceAfter(err, nil)
-}
-
-// rakNetAfter replaces the answer with RakNet after any failed dial, keeping a newer answer.
-func (p probeChoice) rakNetAfter(err error) {
-	p.replaceAfter(err, &probeEntry{expires: time.Now().Add(probeCacheTTL)})
-}
-
-// replaceAfter swaps the answer for next, or drops it when next is nil, if err is set.
-func (p probeChoice) replaceAfter(err error, next *probeEntry) {
 	if err != nil {
-		p.replace(next)
+		p.replace(nil)
 	}
 }
 
@@ -310,143 +172,9 @@ func (p probeChoice) replace(next *probeEntry) probeChoice {
 	return p
 }
 
-// loginAddress returns the server address a vanilla client puts in its login after joining this
-// endpoint for address: the URL followed by its port, or for a URL without one the URL with the
-// port address names, 19132 when it names none. A probed URL with a port always has the dialed one.
-func (n NetherNetHTTP) loginAddress(address string) string {
-	u, err := url.Parse(n.URL)
-	if err != nil {
-		return n.URL
-	}
-	if p := u.Port(); p != "" {
-		return n.URL + ":" + p
-	}
-	_, port := splitServerAddress(address)
-	if port == 0 {
-		port = defaultServerPort
-	}
-	u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(int(port)))
-	return u.String()
-}
-
-// probedRakNet is the RakNet a probe chose; a failed dial forgets that choice.
-type probedRakNet struct {
-	RakNet
-	choice probeChoice
-}
-
-// DialContext ...
-func (r probedRakNet) DialContext(ctx context.Context, address string) (net.Conn, error) {
-	conn, err := r.RakNet.DialContext(ctx, address)
-	r.choice.forgetAfter(err)
-	return conn, err
-}
-
-// DialContext ...
-func (n AddressNetwork) DialContext(ctx context.Context, address string) (net.Conn, error) {
-	network, err := n.Select(ctx, address)
-	if err != nil {
-		return nil, err
-	}
-	return network.DialContext(ctx, address)
-}
-
-// DialContextIdentity presents the identity, self-signed when token is empty, on NetherNet; RakNet
-// dials ignore it.
-func (n AddressNetwork) DialContextIdentity(ctx context.Context, address, token string, key *ecdsa.PrivateKey) (net.Conn, error) {
-	network, err := n.Select(ctx, address)
-	if err != nil {
-		return nil, err
-	}
-	if dialer, ok := network.(identityDialer); ok {
-		return dialer.DialContextIdentity(ctx, address, token, key)
-	}
-	return network.DialContext(ctx, address)
-}
-
-// DialContextIdentityProvider presents the identity on NetherNet; RakNet dials ignore it.
-func (n AddressNetwork) DialContextIdentityProvider(ctx context.Context, address, token string, key *ecdsa.PrivateKey, identityProvider string) (net.Conn, error) {
-	network, err := n.Select(ctx, address)
-	if err != nil {
-		return nil, err
-	}
-	if dialer, ok := network.(identityProviderDialer); ok {
-		return dialer.DialContextIdentityProvider(ctx, address, token, key, identityProvider)
-	}
-	return network.DialContext(ctx, address)
-}
-
-// PingContext returns the server's status as RakNet pong data, from the NetherNet HTTP signaling
-// endpoint a probe finds or over RakNet, whichever answers first. A NetherNet answer is the
-// endpoint's status via [endpoint.Status.RakNet] (random server ID, ports 19132). Probe answers are
-// shared with Select through Probes, and a failed RakNet ping drops its remembered answer.
-func (n AddressNetwork) PingContext(ctx context.Context, address string) ([]byte, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	type answer struct {
-		pong []byte
-		err  error
-	}
-	answers := make(chan answer, 2)
-	host, port := splitServerAddress(address)
-	remembered := rememberedChoice(n.Probes, host, port, n.probeClientInfo())
-	go func() {
-		pong, err := n.RakNet.PingContext(ctx, address)
-		if remembered.rakNet() {
-			remembered.forgetAfter(err)
-		}
-		answers <- answer{pong, err}
-	}()
-	go func() {
-		pong, err := n.pingNetherNet(ctx, address)
-		answers <- answer{pong, err}
-	}()
-	var errs []error
-	for range 2 {
-		a := <-answers
-		if a.err == nil {
-			return a.pong, nil
-		}
-		errs = append(errs, a.err)
-	}
-	return nil, errors.Join(errs...)
-}
-
 // ErrNoNetherNetEndpoint is the failure of a probe that found no NetherNet HTTP signaling endpoint
-// for a server, which is down or reachable over RakNet only. A probe ended by the caller's context
-// fails with the context's error instead.
+// for a server. A probe ended by the caller's context fails with the context's error instead.
 var ErrNoNetherNetEndpoint = errors.New("minecraft: no NetherNet HTTP signaling endpoint answered")
-
-// pingNetherNet returns the status the probed NetherNet endpoint answered with, as RakNet pong data.
-func (n AddressNetwork) pingNetherNet(ctx context.Context, address string) ([]byte, error) {
-	choice, body, probeClient, err := n.resolveProbe(ctx, address, probeAny)
-	if err != nil {
-		return nil, err
-	}
-	if probeClient == nil {
-		return nil, ErrNoNetherNetEndpoint
-	}
-	status, err := endpointStatus(choice.entry.endpoint, body)
-	if err != nil {
-		return nil, err
-	}
-	return status.RakNet(), nil
-}
-
-// Status returns the status of the NetherNet HTTP signaling endpoint for address, found as Select
-// finds it, except that it probes past a remembered RakNet answer or endpoint that set no status,
-// leaving it in place, remembers only an endpoint that answered with a status, and forgets a
-// remembered endpoint that fails, so a server that was down is probed afresh on the next call.
-func (n AddressNetwork) Status(ctx context.Context, address string) (endpoint.Status, error) {
-	choice, body, probeClient, err := n.resolveProbe(ctx, address, probeStatus)
-	if err != nil {
-		return endpoint.Status{}, err
-	}
-	if probeClient == nil {
-		return endpoint.Status{}, ErrNoNetherNetEndpoint
-	}
-	return endpointStatus(choice.entry.endpoint, body)
-}
 
 // endpointStatus reads the status the endpoint at base answered its probe with.
 func endpointStatus(base string, body []byte) (endpoint.Status, error) {
@@ -480,11 +208,6 @@ var (
 	// errNotStatus is an answer that is not a status at all, such as a website's page.
 	errNotStatus = errors.New("not a NetherNet status")
 )
-
-// Listen ...
-func (AddressNetwork) Listen(string) (NetworkListener, error) {
-	return nil, errors.New("minecraft: AddressNetwork.Listen: not supported")
-}
 
 // ProbeNetherNet returns the base URL of the NetherNet HTTP signaling endpoint that answers
 // GET {url}/v1/join within six seconds, as probeNetherNet picks it, asking HTTPS before HTTP and, for
@@ -676,9 +399,9 @@ func splitServerAddress(address string) (string, uint16) {
 	return host, uint16(port)
 }
 
-// NetherNetHTTP is a Network that dials NetherNet through one server's HTTP signaling endpoint and
-// never falls back to RakNet. When URL is empty, the endpoint is the one ProbeNetherNet finds for
-// the dial address, and a server without one fails with ErrNoNetherNetEndpoint.
+// NetherNetHTTP is a Network that dials NetherNet through a server's HTTP signaling endpoint.
+// When URL is empty, the endpoint is the one ProbeNetherNet finds for the dial address, and a
+// server without one fails with ErrNoNetherNetEndpoint.
 type NetherNetHTTP struct {
 	// URL is the endpoint's base URL, such as https://play.example.com:19132. When set, nothing is
 	// probed, and the dial address only gives the login its port when URL has none.
@@ -691,21 +414,77 @@ type NetherNetHTTP struct {
 	// Probes remembers working URLs and rechecks them on every join. Share only within one network policy.
 	Probes *ProbeCache
 	// ServerTrust, when set, decides whether to join once the server has proved its identity;
-	// servers without an identity are then refused.
+	// servers without an identity are then refused. A decision slow enough for the server to drop
+	// the idle connection is followed by one silent redial.
 	ServerTrust ServerTrust
+	// ProbeClientInfo is reported on the probe, as the vanilla client reports its own, by joins and
+	// status queries alike. A Dialer fills its unset fields from the dial; any still unset report
+	// DefaultProtocol on Android.
+	ProbeClientInfo endpoint.ClientInfo
 
-	trustRedialAfter   time.Duration       // overrides trustRedialAfter in tests
-	choice             probeChoice         // the AddressNetwork answer to drop, or replace by RakNet, when a dial fails
-	rakNetAfterFailure bool                // a failed dial answers RakNet instead of forgetting the choice
-	probeClient        *endpoint.Client    // the probe's client, reused for the offer so both carry one network ID
-	probeInfo          endpoint.ClientInfo // the info a probe for an empty URL reports, filled by a Dialer
+	probeHeadStart   time.Duration    // overrides HTTPProbeHeadStart in tests
+	probeTimeout     time.Duration    // overrides netherNetProbeTimeout in tests
+	trustRedialAfter time.Duration    // overrides trustRedialAfter in tests
+	choice           probeChoice      // the cached probe answer to drop when a dial fails
+	probeClient      *endpoint.Client // the probe's client, reused for the offer so both carry one network ID
 }
 
-// withProbeClientInfo returns n reporting info in the unset fields of the probe it sends when URL is
-// empty.
+// probeClientInfo returns ProbeClientInfo with each unset field reporting DefaultProtocol on Android,
+// so the probe never carries the partial info servers refuse.
+func (n NetherNetHTTP) probeClientInfo() endpoint.ClientInfo {
+	return fillClientInfo(n.ProbeClientInfo, defaultProbeClientInfo())
+}
+
+// withProbeClientInfo returns n reporting info in the unset fields of ProbeClientInfo.
 func (n NetherNetHTTP) withProbeClientInfo(info endpoint.ClientInfo) transportSelector {
-	n.probeInfo = fillClientInfo(n.probeInfo, info)
+	n.ProbeClientInfo = fillClientInfo(n.ProbeClientInfo, info)
 	return n
+}
+
+// probe runs probeNetherNet with the package timings unless a test overrides them.
+func (n NetherNetHTTP) probe(ctx context.Context, client *http.Client, batches [][]string, probeClient *endpoint.Client) (string, []byte, bool, error) {
+	return probeNetherNet(ctx, client, batches, cmp.Or(n.probeHeadStart, HTTPProbeHeadStart), cmp.Or(n.probeTimeout, netherNetProbeTimeout), probeClient)
+}
+
+// resolveProbe rechecks a remembered URL with the client whose network ID the offer must reuse.
+func (n NetherNetHTTP) resolveProbe(ctx context.Context, address string, mode probeMode) (choice probeChoice, body []byte, probeClient *endpoint.Client, err error) {
+	info := n.probeClientInfo()
+	host, port := splitServerAddress(address)
+	choice = rememberedChoice(n.Probes, host, port, info)
+	if mode == probeStatus && choice.entry != nil && !choice.entry.status {
+		// Probe past an endpoint without status without disturbing the dial that stored it.
+		choice.cache, choice.entry = nil, nil
+	}
+	batches := probeBatches(host, port)
+	if choice.entry != nil {
+		batches = [][]string{{choice.entry.endpoint}}
+	}
+	client := probeHTTPClient(n.HTTPClient)
+	probeClient = endpoint.ClientConfig{HTTPClient: client, Logger: n.NetherNet.Log, ClientInfo: info}.New()
+	found, body, status, err := n.probe(ctx, client, batches, probeClient)
+	switch {
+	case choice.entry == nil:
+	case err == nil && status && !choice.entry.status:
+		choice = choice.replace(&probeEntry{endpoint: found, status: true, expires: choice.entry.expires})
+	case errors.Is(err, errNotStatus) || err == nil && !status && choice.entry.status:
+		// The remembered endpoint answers with less than it did, such as a website's page.
+		choice = choice.replace(nil)
+		found, body, status, err = n.probe(ctx, client, probeBatches(host, port), probeClient)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return choice, nil, nil, ctx.Err()
+		}
+		return choice.replace(nil), nil, nil, fmt.Errorf("%w at %s: %w", ErrNoNetherNetEndpoint, address, err)
+	}
+	if choice.entry == nil {
+		if mode == probeStatus && !status {
+			// An endpoint without a status would hide one with it.
+			choice.cache = nil
+		}
+		choice.entry = choice.cache.store(choice.key, found, status)
+	}
+	return choice, body, probeClient, nil
 }
 
 // Select returns n with its endpoint resolved: URL when set, otherwise the endpoint a probe of
@@ -722,8 +501,7 @@ func (n NetherNetHTTP) resolve(ctx context.Context, address string) (NetherNetHT
 	if n.URL != "" {
 		return n, nil
 	}
-	probe := AddressNetwork{NetherNet: n.NetherNet, HTTPClient: n.HTTPClient, Probes: n.Probes, ProbeClientInfo: n.probeInfo}
-	choice, _, client, err := probe.resolveProbe(ctx, address, probeHTTPOnly)
+	choice, _, client, err := n.resolveProbe(ctx, address, probeHTTPOnly)
 	if err != nil {
 		return n, err
 	}
@@ -731,12 +509,55 @@ func (n NetherNetHTTP) resolve(ctx context.Context, address string) (NetherNetHT
 	return n, nil
 }
 
+// loginAddress returns the server address a vanilla client puts in its login after joining this
+// endpoint for address: the URL followed by its port, or for a URL without one the URL with the
+// port address names, 19132 when it names none. A probed URL with a port always has the dialed one.
+func (n NetherNetHTTP) loginAddress(address string) string {
+	u, err := url.Parse(n.URL)
+	if err != nil {
+		return n.URL
+	}
+	if p := u.Port(); p != "" {
+		return n.URL + ":" + p
+	}
+	_, port := splitServerAddress(address)
+	if port == 0 {
+		port = defaultServerPort
+	}
+	u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(int(port)))
+	return u.String()
+}
+
+// Status returns the status of the NetherNet HTTP signaling endpoint. When URL is set, that
+// endpoint is queried directly without probing address or modifying Probes; otherwise address is
+// probed, probing past a remembered endpoint that set no status without disturbing it, remembering
+// only an endpoint that answered with a status, and forgetting a remembered endpoint that fails.
+func (n NetherNetHTTP) Status(ctx context.Context, address string) (endpoint.Status, error) {
+	if n.URL != "" {
+		client := probeHTTPClient(n.HTTPClient)
+		probeClient := endpoint.ClientConfig{HTTPClient: client, Logger: n.NetherNet.Log, ClientInfo: n.probeClientInfo()}.New()
+		found, body, _, err := n.probe(ctx, client, [][]string{{n.URL}}, probeClient)
+		if err != nil {
+			if ctx.Err() != nil {
+				return endpoint.Status{}, ctx.Err()
+			}
+			return endpoint.Status{}, fmt.Errorf("%w at %s: %w", ErrNoNetherNetEndpoint, n.URL, err)
+		}
+		return endpointStatus(found, body)
+	}
+	choice, body, _, err := n.resolveProbe(ctx, address, probeStatus)
+	if err != nil {
+		return endpoint.Status{}, err
+	}
+	return endpointStatus(choice.entry.endpoint, body)
+}
+
 // trustRedialAfter is how long a trust decision may keep a fresh connection idle before it is
 // replaced with a new one: servers drop a connection left idle for about ten seconds.
 const trustRedialAfter = 5 * time.Second
 
-// transport returns NetherNet signaling through the endpoint, with the probe's network ID when an
-// AddressNetwork probed it and a fresh one otherwise.
+// transport returns NetherNet signaling through the endpoint, with the probe's network ID when
+// probed and a fresh one otherwise.
 func (n NetherNetHTTP) transport() NetherNet {
 	transport := n.NetherNet
 	transport.Signaling = nil
@@ -750,24 +571,8 @@ func (n NetherNetHTTP) transport() NetherNet {
 	if n.ServerTrust != nil {
 		transport.Dialer.AllowIdentitylessServer = false
 	}
-	if verify := transport.Dialer.VerifyServerIdentity; verify != nil {
-		transport.Dialer.VerifyServerIdentity = func(ctx context.Context, identity *nethernet.RemoteIdentity) (*ecdsa.PublicKey, error) {
-			key, err := verify(ctx, identity)
-			if err != nil {
-				return nil, identityError{err}
-			}
-			return key, nil
-		}
-	}
 	return transport
 }
-
-// identityError is a failed server identity verification. It may wrap a network error or a
-// deadline, but never means the server was unreachable.
-type identityError struct{ error }
-
-// Unwrap ...
-func (e identityError) Unwrap() error { return e.error }
 
 func (n NetherNetHTTP) redialAfter() time.Duration {
 	if n.trustRedialAfter > 0 {
@@ -778,15 +583,9 @@ func (n NetherNetHTTP) redialAfter() time.Duration {
 
 // dial resolves the endpoint, runs a NetherNet dial to it and asks ServerTrust about the key the
 // server proved it holds. A decision slow enough that the server may have dropped the idle
-// connection is followed by a redial, which does not ask again about keys already trusted. Only a
-// dial that never connected can answer RakNet; one that failed later reached the server.
+// connection is followed by a redial, which does not ask again about keys already trusted.
 func (n NetherNetHTTP) dial(ctx context.Context, address string, dial func(t NetherNet, endpoint string) (net.Conn, error)) (conn net.Conn, err error) {
-	connected := false
 	defer func() {
-		if n.rakNetAfterFailure && !connected && unreachable(err) && !errors.Is(ctx.Err(), context.Canceled) {
-			n.choice.rakNetAfter(err)
-			return
-		}
 		n.choice.forgetAfter(err)
 	}()
 	if n, err = n.resolve(ctx, address); err != nil {
@@ -799,7 +598,6 @@ func (n NetherNetHTTP) dial(ctx context.Context, address string, dial func(t Net
 		if err != nil || n.ServerTrust == nil {
 			return conn, err
 		}
-		connected = true
 		holder, ok := conn.(interface{ PublicKey() *ecdsa.PublicKey })
 		key := (*ecdsa.PublicKey)(nil)
 		if ok {
@@ -833,21 +631,6 @@ func (n NetherNetHTTP) dial(ctx context.Context, address string, dial func(t Net
 	}
 }
 
-// unreachable reports whether a failed NetherNet dial never reached the server: no answer arrived,
-// ICE never connected, the dial deadline passed, or the signaling endpoint could not be dialed.
-// Rejections, identity verification failures, server errors and errors on an established connection
-// are not.
-func unreachable(err error) bool {
-	if _, ok := errors.AsType[identityError](err); ok {
-		return false
-	}
-	// go-nethernet names its WebRTC-level reachability failures with sentinels; the signaling
-	// endpoint refusing the connection surfaces as a dial OpError from the HTTP transport.
-	var opErr *net.OpError
-	return errors.Is(err, nethernet.ErrICEConnectFailed) || errors.Is(err, nethernet.ErrNoAnswer) ||
-		errors.Is(err, context.DeadlineExceeded) || errors.As(err, &opErr) && opErr.Op == "dial"
-}
-
 // DialContext dials the endpoint; address is used only to find one when URL is empty.
 func (n NetherNetHTTP) DialContext(ctx context.Context, address string) (net.Conn, error) {
 	return n.dial(ctx, address, func(t NetherNet, endpoint string) (net.Conn, error) { return t.DialContext(ctx, endpoint) })
@@ -867,9 +650,13 @@ func (n NetherNetHTTP) DialContextIdentityProvider(ctx context.Context, address,
 	})
 }
 
-// PingContext ...
-func (NetherNetHTTP) PingContext(context.Context, string) ([]byte, error) {
-	return nil, errors.New("minecraft: NetherNet HTTP signaling: ping not supported")
+// PingContext returns the server's NetherNet HTTP status formatted as Bedrock pong bytes.
+func (n NetherNetHTTP) PingContext(ctx context.Context, address string) ([]byte, error) {
+	status, err := n.Status(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	return status.RakNet(), nil
 }
 
 // Listen ...

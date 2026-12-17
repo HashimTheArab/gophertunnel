@@ -3,13 +3,9 @@ package minecraft
 import (
 	"errors"
 	"fmt"
-	"net"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
-	"github.com/sandertv/go-raknet"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
 
@@ -69,65 +65,6 @@ func (l ListenerStatusProvider) ServerStatus(playerCount, maxPlayers int) Server
 		PlayerCount:   playerCount,
 		MaxPlayers:    maxPlayers,
 		GameType:      l.GameType,
-	}
-}
-
-// ForeignStatusProvider is a ServerStatusProvider that provides the status of a target server to the Listener
-// so that the MOTD, player count etc. is copied.
-type ForeignStatusProvider struct {
-	addr string
-
-	mu     sync.Mutex
-	status ServerStatus
-
-	once   sync.Once
-	closed chan struct{}
-}
-
-// NewForeignStatusProvider creates a ForeignStatusProvider that uses the status of the server running at the
-// target address. An error is returned if the address is invalid.
-// Close must be called if the ForeignStatusProvider is discarded.
-func NewForeignStatusProvider(addr string) (*ForeignStatusProvider, error) {
-	if _, err := net.ResolveUDPAddr("udp", addr); err != nil {
-		return nil, err
-	}
-	f := &ForeignStatusProvider{addr: addr, closed: make(chan struct{})}
-	go f.update()
-	return f, nil
-}
-
-// ServerStatus returns the ServerStatus of the target server.
-func (f *ForeignStatusProvider) ServerStatus(int, int) ServerStatus {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.status
-}
-
-// Close closes the ForeignStatusProvider and stops polling it. Close always returns nil.
-func (f *ForeignStatusProvider) Close() error {
-	f.once.Do(func() {
-		close(f.closed)
-	})
-	return nil
-}
-
-// update updates the status every second and cancels when Close is called.
-func (f *ForeignStatusProvider) update() {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			data, err := raknet.Ping(f.addr)
-			if err != nil {
-				continue
-			}
-			f.mu.Lock()
-			f.status = ParsePongData(data)
-			f.mu.Unlock()
-		case <-f.closed:
-			return
-		}
 	}
 }
 
