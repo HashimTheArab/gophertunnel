@@ -209,6 +209,27 @@ func (x ItemEntry) SlotCapabilities() ItemSlotCapabilities {
 	return caps
 }
 
+// MaxStackSize returns the resolved item property, falling back to the component.
+// It returns zero when neither declares a stack size between 1 and 64.
+func (x ItemEntry) MaxStackSize() int {
+	components, _ := x.Data["components"].(map[string]any)
+	properties, _ := components["item_properties"].(map[string]any)
+	component := components["minecraft:max_stack_size"]
+	if wrapped, ok := component.(map[string]any); ok {
+		component = wrapped["value"]
+	}
+	for _, value := range [...]any{properties["max_stack_size"], component} {
+		size, _ := value.(int32)
+		if b, ok := value.(uint8); ok {
+			size = int32(b)
+		}
+		if size >= 1 && size <= 64 {
+			return int(size)
+		}
+	}
+	return 0
+}
+
 // FoodUseDuration returns the number of ticks the client takes to consume the item. It is 0 if the item entry does
 // not declare the item as food, or declares no usable duration.
 func (x ItemEntry) FoodUseDuration() int32 {
