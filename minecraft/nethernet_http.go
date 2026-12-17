@@ -475,10 +475,7 @@ func (n NetherNetHTTP) resolveProbe(ctx context.Context, address string, mode pr
 		if ctx.Err() != nil {
 			return choice, nil, nil, ctx.Err()
 		}
-		if mode == probeHTTPOnly {
-			return choice.replace(nil), nil, nil, fmt.Errorf("%w at %s: %w", ErrNoNetherNetEndpoint, address, err)
-		}
-		return choice.replace(nil), nil, nil, nil
+		return choice.replace(nil), nil, nil, fmt.Errorf("%w at %s: %w", ErrNoNetherNetEndpoint, address, err)
 	}
 	if choice.entry == nil {
 		if mode == probeStatus && !status {
@@ -531,16 +528,26 @@ func (n NetherNetHTTP) loginAddress(address string) string {
 	return u.String()
 }
 
-// Status returns the status of the NetherNet HTTP signaling endpoint for address, probing past a
-// remembered endpoint that set no status without disturbing it, remembering only an endpoint that
-// answered with a status, and forgetting a remembered endpoint that fails.
+// Status returns the status of the NetherNet HTTP signaling endpoint. When URL is set, that
+// endpoint is queried directly without probing address or modifying Probes; otherwise address is
+// probed, probing past a remembered endpoint that set no status without disturbing it, remembering
+// only an endpoint that answered with a status, and forgetting a remembered endpoint that fails.
 func (n NetherNetHTTP) Status(ctx context.Context, address string) (endpoint.Status, error) {
-	choice, body, probeClient, err := n.resolveProbe(ctx, address, probeStatus)
+	if n.URL != "" {
+		client := probeHTTPClient(n.HTTPClient)
+		probeClient := endpoint.ClientConfig{HTTPClient: client, Logger: n.NetherNet.Log, ClientInfo: n.probeClientInfo()}.New()
+		found, body, _, err := n.probe(ctx, client, [][]string{{n.URL}}, probeClient)
+		if err != nil {
+			if ctx.Err() != nil {
+				return endpoint.Status{}, ctx.Err()
+			}
+			return endpoint.Status{}, fmt.Errorf("%w at %s: %w", ErrNoNetherNetEndpoint, n.URL, err)
+		}
+		return endpointStatus(found, body)
+	}
+	choice, body, _, err := n.resolveProbe(ctx, address, probeStatus)
 	if err != nil {
 		return endpoint.Status{}, err
-	}
-	if probeClient == nil {
-		return endpoint.Status{}, ErrNoNetherNetEndpoint
 	}
 	return endpointStatus(choice.entry.endpoint, body)
 }

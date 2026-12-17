@@ -38,8 +38,8 @@ type ExternalVenue struct {
 	ServerPort      int    `json:"serverPort"`
 }
 
-// RakNetAddress returns the venue's host:port, or false when it names no RakNet server.
-func (v ExternalVenue) RakNetAddress() (string, bool) {
+// Address returns the venue's host:port, or false when it names no server address.
+func (v ExternalVenue) Address() (string, bool) {
 	if v.ServerIPAddress == "" || v.ServerPort <= 0 || v.ServerPort > 65535 {
 		return "", false
 	}

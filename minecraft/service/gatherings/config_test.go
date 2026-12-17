@@ -45,7 +45,7 @@ func TestPublicConfigDecodesTheReferenceSchema(t *testing.T) {
 	if query.Get("clientVersion") != "1.26.30" || query.Get("clientSubPlatform") != "Google" {
 		t.Fatalf("query = %v", query)
 	}
-	if address, ok := config.Venue.RakNetAddress(); !ok || address != "[2001:db8::1]:19132" {
+	if address, ok := config.Venue.Address(); !ok || address != "[2001:db8::1]:19132" {
 		t.Fatalf("venue address = %q %v", address, ok)
 	}
 	if !config.RouteToServersTab || config.End.Sub(config.Start.Time) != 48*time.Hour || !config.Segments[0].End.IsZero() {

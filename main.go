@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/pelletier/go-toml"
 	"github.com/sandertv/gophertunnel/minecraft"
@@ -66,10 +67,12 @@ func main() {
 
 // handleConn handles a new incoming minecraft.Conn from the minecraft.Listener passed.
 func handleConn(conn *minecraft.Conn, listener *minecraft.Listener, config config, src oauth2.TokenSource) {
+	ctx, cancel := context.WithTimeout(conn.Context(), 30*time.Second)
+	defer cancel()
 	serverConn, err := minecraft.Dialer{
 		ClientData:  conn.ClientData(),
 		TokenSource: src,
-	}.DialContextNetwork(context.Background(), minecraft.NetherNetHTTP{}, config.Connection.RemoteAddress)
+	}.DialContextNetwork(ctx, minecraft.NetherNetHTTP{}, config.Connection.RemoteAddress)
 	if err != nil {
 		panic(err)
 	}

@@ -16,7 +16,6 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
 	github.com/pelletier/go-toml v1.9.5
-	github.com/pion/webrtc/v5 v5.0.0-rc.5
 	golang.org/x/exp v0.0.0-20260611194520-c48552f49976
 	golang.org/x/net v0.50.0
 	golang.org/x/oauth2 v0.36.0
@@ -44,6 +43,7 @@ require (
 	github.com/pion/stun/v5 v5.0.0-rc.4 // indirect
 	github.com/pion/transport/v5 v5.1.7 // indirect
 	github.com/pion/turn/v6 v6.0.0-rc.2 // indirect
+	github.com/pion/webrtc/v5 v5.0.0-rc.5 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
 	golang.org/x/crypto v0.48.0 // indirect
 	golang.org/x/image v0.21.0 // indirect
