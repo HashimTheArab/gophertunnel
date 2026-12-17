@@ -90,6 +90,24 @@ func TestTrade_EmptyIngredientsAndHiddenOffers(t *testing.T) {
 	}
 }
 
+func TestTrade_MixedUseLimits(t *testing.T) {
+	t.Parallel()
+	wire, err := nbt.Marshal(map[string]any{"Recipes": []any{
+		map[string]any{"netId": int32(1), "uses": int32(12), "maxUses": int32(12)},
+		map[string]any{"netId": int32(2), "uses": int32(12), "maxUses": int32(-1)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offers, err := DecodeTradeOffers(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(offers) != 2 || !offers[0].SoldOut() || offers[1].MaxUses != -1 || offers[1].SoldOut() {
+		t.Fatalf("unexpected offers: %#v", offers)
+	}
+}
+
 func TestTrade_RejectMalformedOffers(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -100,6 +118,7 @@ func TestTrade_RejectMalformedOffers(t *testing.T) {
 		{"wrong list type", map[string]any{"Recipes": "trades"}},
 		{"wrong offer type", map[string]any{"Recipes": []any{int32(1)}}},
 		{"wrong identity type", tradeTestRoot(map[string]any{"netId": "1"})},
+		{"wrong limit type", tradeTestRoot(map[string]any{"maxUses": int64(-1)})},
 		{"negative uses", tradeTestRoot(map[string]any{"uses": int32(-1)})},
 		{"negative base count", tradeTestRoot(map[string]any{"buyCountA": int32(-1)})},
 		{"nan multiplier", tradeTestRoot(map[string]any{"priceMultiplierA": float32(math.NaN())})},
