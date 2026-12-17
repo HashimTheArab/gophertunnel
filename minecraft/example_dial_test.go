@@ -1,7 +1,9 @@
 package minecraft_test
 
 import (
+	"context"
 	"fmt"
+
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/auth"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
@@ -12,9 +14,9 @@ func ExampleDial() {
 	dialer := minecraft.Dialer{
 		TokenSource: auth.TokenSource,
 	}
-	// Dial a new connection to the target server.
-	address := "mco.mineplex.com:19132"
-	conn, err := dialer.Dial("raknet", address)
+	// Dial a new connection to the target server over NetherNet HTTP signaling.
+	address := "play.example.com:19132"
+	conn, err := dialer.DialContextNetwork(context.Background(), minecraft.NetherNetHTTP{}, address)
 	if err != nil {
 		panic(err)
 	}

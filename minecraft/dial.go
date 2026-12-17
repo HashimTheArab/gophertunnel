@@ -191,7 +191,7 @@ func netherNetIdentityProvider(issuer *url.URL) string {
 }
 
 // Dial dials a Minecraft connection to the address passed over the network passed. The network is typically
-// "raknet". A Conn is returned which may be used to receive packets from and send packets to.
+// "nethernet". A Conn is returned which may be used to receive packets from and send packets to.
 //
 // A zero value of a Dialer struct is used to initiate the connection. A custom Dialer may be used to specify
 // additional behaviour.
@@ -201,7 +201,7 @@ func Dial(network, address string) (*Conn, error) {
 }
 
 // DialTimeout dials a Minecraft connection to the address passed over the network passed. The network is
-// typically "raknet". A Conn is returned which may be used to receive packets from and send packets to.
+// typically "nethernet". A Conn is returned which may be used to receive packets from and send packets to.
 // If a connection is not established before the timeout ends, DialTimeout returns an error.
 // DialTimeout uses a zero value of Dialer to initiate the connection.
 func DialTimeout(network, address string, timeout time.Duration) (*Conn, error) {
@@ -210,7 +210,7 @@ func DialTimeout(network, address string, timeout time.Duration) (*Conn, error) 
 }
 
 // DialContext dials a Minecraft connection to the address passed over the network passed. The network is
-// typically "raknet". A Conn is returned which may be used to receive packets from and send packets to.
+// typically "nethernet". A Conn is returned which may be used to receive packets from and send packets to.
 // If a connection is not established before the context passed is cancelled, DialContext returns an error.
 // DialContext uses a zero value of Dialer to initiate the connection.
 func DialContext(ctx context.Context, network, address string) (*Conn, error) {
@@ -219,7 +219,7 @@ func DialContext(ctx context.Context, network, address string) (*Conn, error) {
 }
 
 // Dial dials a Minecraft connection to the address passed over the network passed. The network is typically
-// "raknet". A Conn is returned which may be used to receive packets from and send packets to.
+// "nethernet". A Conn is returned which may be used to receive packets from and send packets to.
 func (d Dialer) Dial(network, address string) (*Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*30)
 	defer cancel()
@@ -227,7 +227,7 @@ func (d Dialer) Dial(network, address string) (*Conn, error) {
 }
 
 // DialTimeout dials a Minecraft connection to the address passed over the network passed. The network is
-// typically "raknet". A Conn is returned which may be used to receive packets from and send packets to.
+// typically "nethernet". A Conn is returned which may be used to receive packets from and send packets to.
 // If a connection is not established before the timeout ends, DialTimeout returns an error.
 func (d Dialer) DialTimeout(network, address string, timeout time.Duration) (*Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -236,7 +236,7 @@ func (d Dialer) DialTimeout(network, address string, timeout time.Duration) (*Co
 }
 
 // DialContextNetwork dials a Minecraft connection to the address passed over the Network implementation
-// passed. The network is typically [RakNet]. A Conn is returned which may be used to receive packets from
+// passed. The network is typically [NetherNet] or [NetherNetHTTP]. A Conn is returned which may be used to receive packets from
 // and send packets to. If a connection is not established before the context passed is cancelled,
 // DialContextNetwork returns an error.
 func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address string) (conn *Conn, err error) {
@@ -475,7 +475,7 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 }
 
 // DialContext dials a Minecraft connection to the address passed over the network passed. The network is
-// typically "raknet". A Conn is returned which may be used to receive packets from and send packets to.
+// typically "nethernet". A Conn is returned which may be used to receive packets from and send packets to.
 // If a connection is not established before the context passed is cancelled, DialContext returns an error.
 func (d Dialer) DialContext(ctx context.Context, network, address string) (conn *Conn, err error) {
 	if d.ErrorLog == nil {

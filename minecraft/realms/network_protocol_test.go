@@ -14,7 +14,6 @@ import (
 // testNetworks returns Networks whose dials can be told apart by route.
 func testNetworks() Networks {
 	return Networks{
-		RakNet:     minecraft.RakNet{ServerID: 7},
 		NetherNet:  minecraft.NetherNet{Log: slog.New(slog.DiscardHandler), Dialer: nethernet.Dialer{AllowIdentitylessServer: true}},
 		HTTPClient: &http.Client{},
 		DialSignaling: func(context.Context) (minecraft.SignalingConn, error) {
@@ -26,7 +25,7 @@ func testNetworks() Networks {
 // errTestSignaling is returned by the DialSignaling of testNetworks.
 var errTestSignaling = errors.New("test signaling")
 
-// route names how network dials: "raknet", "http", or "jsonrpc" when it opens the caller's signaling.
+// route names how network dials: "http", or "jsonrpc" when it opens the caller's signaling.
 // It fails the test when the caller's settings did not reach the network.
 func route(t *testing.T, n Networks, network minecraft.Network) string {
 	t.Helper()
@@ -36,11 +35,6 @@ func route(t *testing.T, n Networks, network minecraft.Network) string {
 		}
 	}
 	switch network := network.(type) {
-	case minecraft.RakNet:
-		if network.ServerID != n.RakNet.ServerID {
-			t.Fatalf("RakNet = %#v, want the caller's", network)
-		}
-		return "raknet"
 	case minecraft.NetherNetHTTP:
 		if network.URL != "" || network.HTTPClient != n.HTTPClient {
 			t.Fatalf("NetherNetHTTP = %#v, want no URL and the caller's HTTP client", network)
@@ -111,9 +105,9 @@ func TestNetworksExperience(t *testing.T) {
 		wantRoute   string
 		wantAddress string
 	}{
-		{name: "Default", protocol: "Default", host: testHost, port: 19132, id: testID, wantRoute: "raknet", wantAddress: testHostPort},
-		{name: "missing protocol", host: testHost, port: 19132, wantRoute: "raknet", wantAddress: testHostPort},
-		{name: "IPv6 literal", protocol: "Default", host: "::1", port: 19132, wantRoute: "raknet", wantAddress: "[::1]:19132"},
+		{name: "Default", protocol: "Default", host: testHost, port: 19132, id: testID},
+		{name: "missing protocol", host: testHost, port: 19132},
+		{name: "IPv6 literal", protocol: "NetherNet", host: "::1", port: 19132, wantRoute: "http", wantAddress: "[::1]:19132"},
 		{name: "NetherNet", protocol: "NetherNet", host: testHost, port: 19132, id: testID, wantRoute: "http", wantAddress: testHostPort},
 		{name: "NetherNet_JsonRpc", protocol: "NetherNet_JsonRpc", host: testHost, port: 19132, id: testID, wantRoute: "jsonrpc", wantAddress: testID},
 		{name: "NetherNet_JsonRpc padded ID", protocol: "NetherNet_JsonRpc", id: "\t" + testID + " ", wantRoute: "jsonrpc", wantAddress: testID},

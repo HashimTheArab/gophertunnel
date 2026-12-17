@@ -250,7 +250,7 @@ func (g *ListenerGroup) remove() {
 	g.playerCount.Add(-1)
 }
 
-// Listen announces on the local network address. The network is typically "raknet".
+// Listen announces on the local network address. The network is typically "nethernet".
 // If the host in the address parameter is empty or a literal unspecified IP address, Listen listens on all
 // available unicast and anycast IP addresses of the local system.
 func (cfg ListenConfig) Listen(network string, address string) (*Listener, error) {

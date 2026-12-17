@@ -864,5 +864,5 @@ func TestNetherNetDialContextIdentityKeepsPreconfiguredIdentityWithoutToken(t *t
 	_ = conn.Close()
 }
 
-// Offline dials by address reach the self-signing path, so AddressNetwork must route identities too.
-var _ identityDialer = AddressNetwork{}
+// Offline dials by address reach the self-signing path, so NetherNetHTTP must route identities too.
+var _ identityDialer = NetherNetHTTP{}
