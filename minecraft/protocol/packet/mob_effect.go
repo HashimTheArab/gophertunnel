@@ -47,6 +47,7 @@ const (
 	EffectOozing
 	EffectInfested
 	EffectRaidOmen
+	EffectFreezing = 38
 )
 
 // MobEffect is sent by the server to apply an effect to the player, for example an effect like poison. It may
