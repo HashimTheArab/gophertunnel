@@ -127,7 +127,7 @@ var primitive = map[string]string{
 var arrayPrefixes = map[string]string{
 	"Slice": "VarInt", "FuncSlice": "VarInt", "FuncIOSlice": "VarInt", "SliceOfFunc": "VarInt",
 	"SliceUint8Length": "U8", "SliceUint16Length": "U16LE",
-	"SliceUint32Length": "U32LE", "SliceVarint32Length": "ZigZag32",
+	"SliceUint32Length": "U32LE", "SliceUint32LengthLimit": "U32LE", "SliceVarint32Length": "ZigZag32",
 	"FuncSliceUint8Length": "U8", "FuncSliceUint16Length": "U16LE",
 	"FuncSliceUint32Length": "U32LE", "FuncSliceVarint32Length": "ZigZag32",
 }
