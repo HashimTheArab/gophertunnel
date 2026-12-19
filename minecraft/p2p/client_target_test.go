@@ -161,6 +161,10 @@ func TestWaitReadyDistinguishesNonceDeadline(t *testing.T) {
 	if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
 		t.Errorf("host deadline is not a net.Error timeout: %v", err)
 	}
+	cleanup := &net.OpError{Op: "dial", Err: errors.New("offline")}
+	if op, _ := errors.AsType[*net.OpError](errors.Join(err, cleanup)); op != cleanup {
+		t.Errorf("host deadline masked the cleanup error: %v", op)
+	}
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
 	if err := s.waitReady(stopped); err != context.Canceled {
