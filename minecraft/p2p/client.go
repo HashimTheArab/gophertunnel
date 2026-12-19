@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"sync"
 
 	"github.com/df-mc/go-xsapi/v2"
@@ -191,6 +192,9 @@ func (s *Session) failReadyLocked(err error) error {
 	return err
 }
 
+// ErrHostNonceTimeout is a deadline reached after joining Xbox while waiting for the host.
+var ErrHostNonceTimeout error = &net.OpError{Op: "timed out waiting for host nonce", Err: context.DeadlineExceeded}
+
 // waitReady blocks until updateWorldData observes both a usable connection and
 // the caller nonce, or until ctx is canceled. If both happen together, it
 // returns the ready result so terminal host errors are not hidden by ctx.
@@ -201,6 +205,9 @@ func (s *Session) waitReady(ctx context.Context) error {
 		select {
 		case <-s.ready:
 		default:
+			if ctx.Err() == context.DeadlineExceeded {
+				return ErrHostNonceTimeout
+			}
 			return ctx.Err()
 		}
 	}

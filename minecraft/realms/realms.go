@@ -72,8 +72,11 @@ func (e *Environment) NewClient(src oauth2.TokenSource, httpClient *http.Client)
 }
 
 var (
-	ErrPlayerNotInRealm = errors.New("player not in realm")
-	ErrRealmNotFound    = errors.New("realm not found")
+	ErrPlayerNotInRealm  = errors.New("player not in realm")
+	ErrRealmNotFound     = errors.New("realm not found")
+	ErrInviteExpired     = errors.New("realm invite expired")
+	ErrInviteDeactivated = errors.New("realm invite deactivated")
+	ErrPlayerBlocked     = errors.New("player blocked from realm")
 )
 
 // XSTSSource supplies cached XSTS tokens per relying party; a go-xsapi token source implements it.
@@ -253,9 +256,9 @@ func (r *Client) RealmAddress(ctx context.Context, realmID int, pingResults ...P
 					continue
 				}
 			case 404:
-				return RealmAddress{}, ErrRealmNotFound
+				return RealmAddress{}, endpointError(err, ErrRealmNotFound)
 			case 403:
-				return RealmAddress{}, ErrPlayerNotInRealm
+				return RealmAddress{}, endpointError(err, ErrPlayerNotInRealm)
 			}
 			return RealmAddress{}, err
 		}
@@ -275,9 +278,9 @@ func (r *Realm) OnlinePlayers(ctx context.Context) (players []Player, err error)
 	if err != nil {
 		switch status {
 		case 403:
-			return nil, ErrPlayerNotInRealm
+			return nil, endpointError(err, ErrPlayerNotInRealm)
 		case 404:
-			return nil, ErrRealmNotFound
+			return nil, endpointError(err, ErrRealmNotFound)
 		}
 		return nil, err
 	}
@@ -506,21 +509,67 @@ func retryAfter(value string) (time.Duration, bool) {
 
 const maxHTTPErrorBodyPreview = 512
 
-// httpResponseError builds an error for an HTTP status >= 400, including a trimmed, truncated body preview when present.
+// ResponseError describes a complete Realms rejection. Reason is service supplied.
+type ResponseError struct {
+	StatusCode int
+	ErrorCode  int
+	Reason     string
+
+	message   string
+	cause     error
+	rejection error
+}
+
+func (e *ResponseError) Error() string        { return e.message }
+func (e *ResponseError) Unwrap() error        { return e.cause }
+func (e *ResponseError) Is(target error) bool { return target != nil && target == e.rejection }
+
+// Rejection returns the specific service refusal, or nil for a generic status.
+func (e *ResponseError) Rejection() error { return e.rejection }
+
+// Only some endpoints interpret a 403 as missing membership or a 404 as a missing Realm.
+func endpointError(err, cause error) error {
+	if response, ok := err.(*ResponseError); ok {
+		e := *response
+		e.cause, e.message = cause, cause.Error()
+		return &e
+	}
+	return cause
+}
+
 func httpResponseError(statusCode int, body []byte) error {
-	preview := body
-	truncated := len(preview) > maxHTTPErrorBodyPreview
-	if truncated {
-		preview = preview[:maxHTTPErrorBodyPreview]
+	e := &ResponseError{StatusCode: statusCode, message: fmt.Sprintf("HTTP Error: %d", statusCode)}
+	preview := strings.TrimSpace(string(body[:min(len(body), maxHTTPErrorBodyPreview)]))
+	if len(body) > maxHTTPErrorBodyPreview {
+		preview += "..."
 	}
-	snippet := strings.TrimSpace(string(preview))
-	if truncated {
-		snippet += "..."
+	if preview != "" {
+		e.message += ": " + preview
 	}
-	if snippet != "" {
-		return fmt.Errorf("HTTP Error: %d: %s", statusCode, snippet)
+	var payload struct {
+		ErrorCode int             `json:"errorCode"`
+		Reason    string          `json:"reason"`
+		ErrorMsg  json.RawMessage `json:"errorMsg"`
 	}
-	return fmt.Errorf("HTTP Error: %d", statusCode)
+	if json.Unmarshal(body, &payload) != nil {
+		return e
+	}
+	e.ErrorCode, e.Reason = payload.ErrorCode, payload.Reason
+	if statusCode == http.StatusForbidden {
+		switch {
+		case e.ErrorCode == 6018 && e.Reason == "invite_link_expired":
+			e.rejection = ErrInviteExpired
+		case e.ErrorCode == 6017 && e.Reason == "invite_link_deactivated":
+			e.rejection = ErrInviteDeactivated
+		case e.ErrorCode == 403 && e.Reason == "":
+			// The service uses the same code for unrelated access failures.
+			var message string
+			if json.Unmarshal(payload.ErrorMsg, &message) == nil && message == "User found in block list" {
+				e.rejection = ErrPlayerBlocked
+			}
+		}
+	}
+	return e
 }
 
 // Realm gets a realm by its invite code, or ErrRealmNotFound for a code that names none.
@@ -528,7 +577,7 @@ func (c *Client) Realm(ctx context.Context, code string) (Realm, error) {
 	body, status, err := c.requestGet(ctx, fmt.Sprintf("/worlds/v1/link/%s", code))
 	if err != nil {
 		if status == http.StatusNotFound {
-			return Realm{}, ErrRealmNotFound
+			return Realm{}, endpointError(err, ErrRealmNotFound)
 		}
 		return Realm{}, err
 	}

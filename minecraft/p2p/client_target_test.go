@@ -3,7 +3,9 @@ package p2p
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"testing"
 
@@ -143,4 +145,29 @@ func (s *testClientSession) Close() error {
 		return err
 	}
 	return nil
+}
+
+func TestWaitReadyDistinguishesNonceDeadline(t *testing.T) {
+	expired, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	s := &Session{ready: make(chan struct{})}
+	err := s.waitReady(expired)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrHostNonceTimeout) {
+		t.Fatalf("missing host wait context: %v", err)
+	}
+	if !os.IsTimeout(err) {
+		t.Errorf("os.IsTimeout missed host deadline: %v", err)
+	}
+	if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+		t.Errorf("host deadline is not a net.Error timeout: %v", err)
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if err := s.waitReady(stopped); err != context.Canceled {
+		t.Fatalf("cancelled wait: %v", err)
+	}
+	close(s.ready)
+	if err := s.waitReady(expired); err != nil {
+		t.Fatalf("readiness lost to deadline: %v", err)
+	}
 }
