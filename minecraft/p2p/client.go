@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"sync"
 
 	"github.com/df-mc/go-xsapi/v2"
@@ -193,7 +192,17 @@ func (s *Session) failReadyLocked(err error) error {
 }
 
 // ErrHostNonceTimeout is a deadline reached after joining Xbox while waiting for the host.
-var ErrHostNonceTimeout error = &net.OpError{Op: "timed out waiting for host nonce", Err: context.DeadlineExceeded}
+var ErrHostNonceTimeout error = hostNonceTimeout{}
+
+// A host wait is not a socket operation. A joined cleanup error may be one.
+type hostNonceTimeout struct{}
+
+func (hostNonceTimeout) Error() string {
+	return "timed out waiting for host nonce: " + context.DeadlineExceeded.Error()
+}
+func (hostNonceTimeout) Unwrap() error   { return context.DeadlineExceeded }
+func (hostNonceTimeout) Timeout() bool   { return true }
+func (hostNonceTimeout) Temporary() bool { return true }
 
 // waitReady blocks until updateWorldData observes both a usable connection and
 // the caller nonce, or until ctx is canceled. If both happen together, it
