@@ -328,3 +328,41 @@ func TestClientRealmTruncatedNotFound(t *testing.T) {
 		t.Fatalf("Realm error = %v, want the body read error", err)
 	}
 }
+
+func TestRealmRejectionDetails(t *testing.T) {
+	for _, tt := range []struct {
+		body  string
+		cause error
+	}{
+		{`{"errorCode":6018,"reason":"invite_link_expired"}`, ErrInviteExpired},
+		{`{"errorCode":6017,"reason":"invite_link_deactivated"}`, ErrInviteDeactivated},
+		{`{"errorCode":403,"errorMsg":"User found in block list"}`, ErrPlayerBlocked},
+		{`{"errorCode":403,"errorMsg":"another refusal"}`, nil},
+		{`{"errorCode":6018,"reason":"invite_link_expired",`, nil},
+	} {
+		c := &Client{requestFunc: func(context.Context, string, string, []byte) ([]byte, int, error) {
+			return nil, 403, httpResponseError(403, []byte(tt.body))
+		}}
+		_, lookup := c.Realm(t.Context(), "code")
+		_, join := c.RealmAddress(t.Context(), 42)
+		if errors.Is(lookup, ErrPlayerNotInRealm) || !errors.Is(join, ErrPlayerNotInRealm) {
+			t.Fatalf("lost endpoint distinction: lookup %v, join %v", lookup, join)
+		}
+		for _, err := range []error{lookup, join} {
+			e, ok := errors.AsType[*ResponseError](err)
+			if !ok || e.StatusCode != 403 {
+				t.Fatalf("missing response: %v", err)
+			}
+			for _, cause := range []error{ErrInviteExpired, ErrInviteDeactivated, ErrPlayerBlocked} {
+				if errors.Is(err, cause) != (cause == tt.cause) {
+					t.Fatalf("body %s: %v matched %v incorrectly", tt.body, err, cause)
+				}
+			}
+		}
+	}
+	err := httpResponseError(503, []byte(`{"errorCode":6018,"reason":"invite_link_expired"}`))
+	e, ok := errors.AsType[*ResponseError](err)
+	if !ok || e.ErrorCode != 6018 || e.Reason != "invite_link_expired" || errors.Is(err, ErrInviteExpired) {
+		t.Fatalf("unexpected service failure: %v", err)
+	}
+}
