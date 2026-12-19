@@ -350,8 +350,8 @@ func TestRealmRejectionDetails(t *testing.T) {
 		}
 		for _, err := range []error{lookup, join} {
 			e, ok := errors.AsType[*ResponseError](err)
-			if !ok || e.StatusCode != 403 {
-				t.Fatalf("missing response: %v", err)
+			if !ok || e.StatusCode != 403 || e.Rejection() != tt.cause {
+				t.Fatalf("unexpected response for %s: %+v", tt.body, e)
 			}
 			for _, cause := range []error{ErrInviteExpired, ErrInviteDeactivated, ErrPlayerBlocked} {
 				if errors.Is(err, cause) != (cause == tt.cause) {

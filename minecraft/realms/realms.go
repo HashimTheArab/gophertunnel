@@ -524,6 +524,9 @@ func (e *ResponseError) Error() string        { return e.message }
 func (e *ResponseError) Unwrap() error        { return e.cause }
 func (e *ResponseError) Is(target error) bool { return target != nil && target == e.rejection }
 
+// Rejection returns the specific service refusal, or nil for a generic status.
+func (e *ResponseError) Rejection() error { return e.rejection }
+
 // Only some endpoints interpret a 403 as missing membership or a 404 as a missing Realm.
 func endpointError(err, cause error) error {
 	if response, ok := err.(*ResponseError); ok {
