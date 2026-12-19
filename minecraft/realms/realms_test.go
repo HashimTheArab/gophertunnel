@@ -336,7 +336,10 @@ func TestRealmRejectionDetails(t *testing.T) {
 	}{
 		{`{"errorCode":6018,"reason":"invite_link_expired"}`, ErrInviteExpired},
 		{`{"errorCode":6017,"reason":"invite_link_deactivated"}`, ErrInviteDeactivated},
+		{`{"errorCode":6018,"reason":"invite_link_expired","errorMsg":{"text":"expired"}}`, ErrInviteExpired},
+		{`{"errorCode":6017,"reason":"invite_link_deactivated","errorMsg":[]}`, ErrInviteDeactivated},
 		{`{"errorCode":403,"errorMsg":"User found in block list"}`, ErrPlayerBlocked},
+		{`{"errorCode":403,"errorMsg":{"text":"User found in block list"}}`, nil},
 		{`{"errorCode":403,"errorMsg":"another refusal"}`, nil},
 		{`{"errorCode":6018,"reason":"invite_link_expired",`, nil},
 	} {
@@ -344,11 +347,12 @@ func TestRealmRejectionDetails(t *testing.T) {
 			return nil, 403, httpResponseError(403, []byte(tt.body))
 		}}
 		_, lookup := c.Realm(t.Context(), "code")
+		_, accept := c.AcceptRealmInviteCode(t.Context(), "code")
 		_, join := c.RealmAddress(t.Context(), 42)
-		if errors.Is(lookup, ErrPlayerNotInRealm) || !errors.Is(join, ErrPlayerNotInRealm) {
-			t.Fatalf("lost endpoint distinction: lookup %v, join %v", lookup, join)
+		if errors.Is(lookup, ErrPlayerNotInRealm) || errors.Is(accept, ErrPlayerNotInRealm) || !errors.Is(join, ErrPlayerNotInRealm) {
+			t.Fatalf("lost endpoint distinction: lookup %v, accept %v, join %v", lookup, accept, join)
 		}
-		for _, err := range []error{lookup, join} {
+		for _, err := range []error{lookup, accept, join} {
 			e, ok := errors.AsType[*ResponseError](err)
 			if !ok || e.StatusCode != 403 || e.Rejection() != tt.cause {
 				t.Fatalf("unexpected response for %s: %+v", tt.body, e)
@@ -360,9 +364,14 @@ func TestRealmRejectionDetails(t *testing.T) {
 			}
 		}
 	}
-	err := httpResponseError(503, []byte(`{"errorCode":6018,"reason":"invite_link_expired"}`))
-	e, ok := errors.AsType[*ResponseError](err)
-	if !ok || e.ErrorCode != 6018 || e.Reason != "invite_link_expired" || errors.Is(err, ErrInviteExpired) {
-		t.Fatalf("unexpected service failure: %v", err)
+	for _, body := range []string{
+		`{"errorCode":6018,"reason":"invite_link_expired"}`,
+		`{"errorCode":6018,"reason":"invite_link_expired","errorMsg":{"text":"expired"}}`,
+	} {
+		err := httpResponseError(503, []byte(body))
+		e, ok := errors.AsType[*ResponseError](err)
+		if !ok || e.StatusCode != 503 || e.ErrorCode != 6018 || e.Reason != "invite_link_expired" || e.Rejection() != nil || errors.Is(err, ErrInviteExpired) {
+			t.Fatalf("unexpected service failure: %v", err)
+		}
 	}
 }

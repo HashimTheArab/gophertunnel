@@ -547,9 +547,9 @@ func httpResponseError(statusCode int, body []byte) error {
 		e.message += ": " + preview
 	}
 	var payload struct {
-		ErrorCode int    `json:"errorCode"`
-		Reason    string `json:"reason"`
-		ErrorMsg  string `json:"errorMsg"`
+		ErrorCode int             `json:"errorCode"`
+		Reason    string          `json:"reason"`
+		ErrorMsg  json.RawMessage `json:"errorMsg"`
 	}
 	if json.Unmarshal(body, &payload) != nil {
 		return e
@@ -561,9 +561,12 @@ func httpResponseError(statusCode int, body []byte) error {
 			e.rejection = ErrInviteExpired
 		case e.ErrorCode == 6017 && e.Reason == "invite_link_deactivated":
 			e.rejection = ErrInviteDeactivated
-		case e.ErrorCode == 403 && e.Reason == "" && payload.ErrorMsg == "User found in block list":
+		case e.ErrorCode == 403 && e.Reason == "":
 			// The service uses the same code for unrelated access failures.
-			e.rejection = ErrPlayerBlocked
+			var message string
+			if json.Unmarshal(payload.ErrorMsg, &message) == nil && message == "User found in block list" {
+				e.rejection = ErrPlayerBlocked
+			}
 		}
 	}
 	return e
