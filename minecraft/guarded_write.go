@@ -3,8 +3,9 @@ package minecraft
 import (
 	"bytes"
 	"errors"
-	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 	"net"
+
+	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
 
 // PacketAdmission calls publish synchronously while its caller's operation is
@@ -66,6 +67,17 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 	return nil
 }
 
+// SupportsGuardedBlockClicks reports whether this connection uses a codec
+// supported by WriteBlockClickGuarded. Check after protocol negotiation.
+func (conn *Conn) SupportsGuardedBlockClicks() bool {
+	switch conn.proto.(type) {
+	case proto, *proto, BasicProtocol, *BasicProtocol:
+		return true
+	default:
+		return false
+	}
+}
+
 type encodedBlockClick struct {
 	packet    *packet.InventoryTransaction
 	header    packet.Header
@@ -82,9 +94,7 @@ func (conn *Conn) encodeGuardedClick(pk *packet.InventoryTransaction) (encodedBl
 	if conn.ctx == nil || conn.ctx.Err() != nil {
 		return encodedBlockClick{}, net.ErrClosed
 	}
-	switch conn.proto.(type) {
-	case proto, *proto, BasicProtocol, *BasicProtocol:
-	default:
+	if !conn.SupportsGuardedBlockClicks() {
 		return encodedBlockClick{}, ErrPacketNotAdmitted
 	}
 	click := pk.CloneBlockClick()

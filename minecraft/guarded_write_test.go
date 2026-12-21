@@ -144,6 +144,15 @@ func TestConn_GuardedWriteDoesNotWaitForQueue(t *testing.T) {
 	if !errors.Is(err, ErrPacketNotAdmitted) || len(conn.bufferedSend) != 0 {
 		t.Fatalf("busy write error = %v, pending packets = %d", err, len(conn.bufferedSend))
 	}
+	conn.proto = struct{ Protocol }{DefaultProtocol}
+	if conn.SupportsGuardedBlockClicks() {
+		t.Error("a custom converter advertised built-in guarded writes")
+	}
+	if err := conn.WriteBlockClickGuarded(guardedBlockClick(), func(func() bool) {
+		t.Error("unsupported protocol reached admission")
+	}); !errors.Is(err, ErrPacketNotAdmitted) {
+		t.Errorf("unsupported protocol error = %v", err)
+	}
 }
 
 func TestConn_GuardedWriteNotifiesAfterAdmissionPanic(t *testing.T) {
