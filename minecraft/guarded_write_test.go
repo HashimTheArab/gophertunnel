@@ -96,11 +96,13 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	expectSent(t, ids, packet.IDInventoryTransaction, time.Second)
 }
 
-func TestConn_GuardedWriteSerializesSharedPacketMarshaling(t *testing.T) {
-	conn, _ := newSendDelayConn(t)
+func TestConn_GuardedWriteCanShareAReadOnlyClick(t *testing.T) {
+	first, _ := newSendDelayConn(t)
+	second, _ := newSendDelayConn(t)
 	click := guardedBlockClick()
+	click.Actions = []protocol.InventoryAction{{}}
 	var writes sync.WaitGroup
-	for range 2 {
+	for _, conn := range []*Conn{first, second} {
 		writes.Go(func() {
 			for range 20 {
 				if err := conn.WriteBlockClickGuarded(click, func(func() bool) {}); !errors.Is(err, ErrPacketNotAdmitted) {
@@ -110,6 +112,24 @@ func TestConn_GuardedWriteSerializesSharedPacketMarshaling(t *testing.T) {
 		})
 	}
 	writes.Wait()
+}
+
+func TestConn_GuardedWriteFromRawObserverRefusesBusyQueue(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	var traced bool
+	conn.packetFunc = func(packet.Header, []byte, net.Addr, net.Addr) {
+		traced = true
+		err := conn.WriteBlockClickGuarded(guardedBlockClick(), func(func() bool) {
+			t.Error("admission ran while the raw observer held the queue")
+		})
+		if !errors.Is(err, ErrPacketNotAdmitted) {
+			t.Errorf("reentrant write error = %v", err)
+		}
+	}
+	writeAll(t, conn, 700)
+	if !traced || len(conn.bufferedSend) != 1 {
+		t.Fatal("raw observation changed the pending batch")
+	}
 }
 
 func TestConn_GuardedWriteDoesNotWaitForQueue(t *testing.T) {

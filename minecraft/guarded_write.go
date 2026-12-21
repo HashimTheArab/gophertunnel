@@ -3,10 +3,8 @@ package minecraft
 import (
 	"bytes"
 	"errors"
-	"net"
-
-	"github.com/sandertv/gophertunnel/minecraft/protocol"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
+	"net"
 )
 
 // PacketAdmission calls publish synchronously while its caller's operation is
@@ -41,7 +39,7 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 			if conn.observes(click.header.PacketID) {
 				conn.observe(click.header, bytes.Clone(click.wire[click.payloadAt:]), conn.LocalAddr(), conn.RemoteAddr())
 			}
-			conn.observeQueuedPacket(pk, &conn.bufferedObservers, len(conn.bufferedSend))
+			conn.observeQueuedPacket(click.packet, &conn.bufferedObservers, len(conn.bufferedSend))
 		}
 	}()
 	admit(func() bool {
@@ -52,7 +50,7 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 		if conn.ctx.Err() != nil || conn.shieldID.Load() != click.shield {
 			return false
 		}
-		switch conn.selectLocked(pk, false) {
+		switch conn.selectLocked(click.packet, false) {
 		case PacketHoldKeep:
 			return false
 		case PacketHoldRelease:
@@ -69,6 +67,7 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 }
 
 type encodedBlockClick struct {
+	packet    *packet.InventoryTransaction
 	header    packet.Header
 	wire      []byte
 	payloadAt int
@@ -76,23 +75,25 @@ type encodedBlockClick struct {
 }
 
 func (conn *Conn) encodeGuardedClick(pk *packet.InventoryTransaction) (encodedBlockClick, error) {
-	conn.sendMu.Lock()
+	if !conn.sendMu.TryLock() {
+		return encodedBlockClick{}, ErrPacketNotAdmitted
+	}
 	defer conn.sendMu.Unlock()
 	if conn.ctx == nil || conn.ctx.Err() != nil {
 		return encodedBlockClick{}, net.ErrClosed
-	}
-	click, ok := pk.TransactionData.(*protocol.UseItemTransactionData)
-	if !ok || click.ActionType != protocol.UseItemActionClickBlock {
-		return encodedBlockClick{}, ErrPacketNotAdmitted
 	}
 	switch conn.proto.(type) {
 	case proto, *proto, BasicProtocol, *BasicProtocol:
 	default:
 		return encodedBlockClick{}, ErrPacketNotAdmitted
 	}
-	encoded := encodedBlockClick{shield: conn.shieldID.Load()}
+	click := pk.CloneBlockClick()
+	if click == nil {
+		return encodedBlockClick{}, ErrPacketNotAdmitted
+	}
+	encoded := encodedBlockClick{packet: click, shield: conn.shieldID.Load()}
 	var buf bytes.Buffer
-	encoded.payloadAt = EncodePacket(&buf, &encoded.header, pk, conn.proto, encoded.shield, nil)
+	encoded.payloadAt = EncodePacket(&buf, &encoded.header, click, conn.proto, encoded.shield, nil)
 	encoded.wire = buf.Bytes()
 	return encoded, nil
 }

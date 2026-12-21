@@ -1,6 +1,8 @@
 package packet
 
 import (
+	"slices"
+
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 )
 
@@ -55,4 +57,20 @@ func (pk *InventoryTransaction) Marshal(io protocol.IO) {
 	io.TransactionDataType(&pk.TransactionData)
 	protocol.Slice(io, &pk.Actions)
 	pk.TransactionData.Marshal(io)
+}
+
+// CloneBlockClick copies all fields that the built-in writer may change while
+// marshaling a block click. Nested read-only item data remains shared. It returns
+// nil for other transaction types and actions.
+func (pk *InventoryTransaction) CloneBlockClick() *InventoryTransaction {
+	click, ok := pk.TransactionData.(*protocol.UseItemTransactionData)
+	if !ok || click == nil || click.ActionType != protocol.UseItemActionClickBlock {
+		return nil
+	}
+	data := *click
+	cloned := *pk
+	cloned.TransactionData = &data
+	cloned.Actions = slices.Clone(pk.Actions)
+	cloned.LegacySetItemSlots = slices.Clone(pk.LegacySetItemSlots)
+	return &cloned
 }
