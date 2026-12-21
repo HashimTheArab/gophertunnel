@@ -22,6 +22,8 @@ var ErrPacketNotAdmitted = errors.New("minecraft: packet not admitted to the pen
 // admit publishes it. Publication never waits for the queue, and a click that
 // would be parked by a hold is refused. Observers run after admission in queue
 // order. Raw observers see detached snapshots and cannot change the admitted click.
+// The caller must keep pk and its contents read-only until the method returns,
+// including during admission and observation.
 func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit PacketAdmission) error {
 	click, err := conn.encodeGuardedClick(pk)
 	if err != nil {
