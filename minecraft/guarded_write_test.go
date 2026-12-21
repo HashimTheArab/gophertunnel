@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -129,6 +130,20 @@ func TestConn_GuardedWriteCanShareAReadOnlyClick(t *testing.T) {
 	writes.Wait()
 }
 
+// waitForMutex waits until a goroutine running fn is parked on a mutex.
+func waitForMutex(t *testing.T, fn string) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for _, stack := range bytes.Split(buf[:runtime.Stack(buf, true)], []byte("\n\n")) {
+			if bytes.Contains(stack, []byte("[sync.Mutex.Lock")) && bytes.Contains(stack, []byte(fn)) {
+				return
+			}
+		}
+	}
+	t.Errorf("%s never waited for the queue", fn)
+}
+
 func TestConn_GuardedWriteWaitsForBusyQueue(t *testing.T) {
 	conn, _ := newSendDelayConn(t)
 	conn.sendMu.Lock()
@@ -136,9 +151,8 @@ func TestConn_GuardedWriteWaitsForBusyQueue(t *testing.T) {
 		t.Error("a busy queue hid guarded click support")
 	}
 	var released atomic.Bool
-	started, result := make(chan struct{}), make(chan error, 1)
+	result := make(chan error, 1)
 	go func() {
-		close(started)
 		result <- conn.WriteBlockClickGuarded(guardedBlockClick(), func(publish func() bool) {
 			if !released.Load() {
 				t.Error("admission ran while another writer held the queue")
@@ -146,17 +160,9 @@ func TestConn_GuardedWriteWaitsForBusyQueue(t *testing.T) {
 			publish()
 		})
 	}()
-	<-started
-	select {
-	case err := <-result:
-		t.Errorf("write returned %v without waiting for the queue", err)
-	case <-time.After(20 * time.Millisecond):
-	}
+	waitForMutex(t, "WriteBlockClickGuarded")
 	released.Store(true)
 	conn.sendMu.Unlock()
-	if t.Failed() {
-		return
-	}
 	if err := <-result; err != nil || len(conn.bufferedSend) != 1 {
 		t.Fatalf("write error = %v, pending packets = %d", err, len(conn.bufferedSend))
 	}
@@ -170,13 +176,10 @@ func TestConn_GuardedWriteOrdersHoldChangesAfterPublication(t *testing.T) {
 		if pk.ID() == 700 {
 			return PacketHoldKeep
 		}
-		started := make(chan struct{})
 		go func() {
-			close(started)
 			changed <- hold.Set(PacketHoldRule{Limit: 1, Select: func(packet.Packet) PacketHoldDecision { return PacketHoldKeep }})
 		}()
-		<-started
-		time.Sleep(5 * time.Millisecond)
+		waitForMutex(t, "(*PacketHold).Set")
 		return PacketHoldSend
 	}}
 	if err := hold.Set(rule); err != nil {
