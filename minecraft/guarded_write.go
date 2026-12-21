@@ -5,51 +5,56 @@ import (
 	"errors"
 	"net"
 
-	"github.com/sandertv/gophertunnel/minecraft/internal"
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
 
 // PacketAdmission calls publish synchronously while its caller's operation is
-// still valid. It may decline to call publish and must never retain it. A false
-// result from publish means no packet was queued.
+// still valid. It may decline to publish. It must call publish at most once,
+// never retain it, and return without calling into the connection or waiting
+// for a write or flush. The queue may remain locked until admission returns.
 type PacketAdmission func(publish func() bool)
 
 // ErrPacketNotAdmitted means a guarded packet never joined the pending batch.
 // The admission function, a contended queue or a manual hold may refuse it.
 var ErrPacketNotAdmitted = errors.New("minecraft: packet not admitted to the pending batch")
 
-type guardedPacketBytes struct {
-	header    packet.Header
-	wire      []byte
-	payloadAt int
-}
-
-// WritePacketGuarded queues a packet only if admit publishes it. The queue lock
-// is acquired without waiting at publication, so admit may hold locks its
-// packet observers need. Observers run after admit returns in queue order and
-// raw observers receive detached payloads. A packet that would be parked by a
-// hold is refused. ItemRegistry is unsupported because it changes the codec.
-func (conn *Conn) WritePacketGuarded(pk packet.Packet, admit PacketAdmission) error {
-	if conn.ctx == nil {
+// WriteBlockClickGuarded queues a block click using the default packet codec if
+// admit publishes it. Publication never waits for the queue, and a click that
+// would be parked by a hold is refused. Observers run after admission in queue
+// order. Raw observers see detached snapshots and cannot change the admitted click.
+func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit PacketAdmission) error {
+	if conn.ctx == nil || conn.ctx.Err() != nil {
 		return net.ErrClosed
 	}
-	if _, changesCodec := pk.(*packet.ItemRegistry); changesCodec {
+	click, ok := pk.TransactionData.(*protocol.UseItemTransactionData)
+	if !ok || click.ActionType != protocol.UseItemActionClickBlock {
 		return ErrPacketNotAdmitted
 	}
-	shield, translation := conn.shieldID.Load(), conn.actorIDs.Load()
-	encoded, err := conn.encodeGuardedPacket(pk, shield, translation)
-	if err != nil {
-		return err
-	}
-	if len(encoded) == 0 {
+	switch conn.proto.(type) {
+	case proto, BasicProtocol, *BasicProtocol:
+	default:
 		return ErrPacketNotAdmitted
 	}
+	shield := conn.shieldID.Load()
+	var buf bytes.Buffer
+	var header packet.Header
+	payloadAt := EncodePacket(&buf, &header, pk, conn.proto, shield, nil)
+	wire := buf.Bytes()
+
 	var locked, queued bool
 	var released []parkedPacket
 	defer func() {
-		if locked {
-			conn.sendMu.Unlock()
+		if !locked {
+			return
+		}
+		defer conn.sendMu.Unlock()
+		if queued {
+			observeHeldRelease(released)
+			if conn.observes(header.PacketID) {
+				conn.observe(header, bytes.Clone(wire[payloadAt:]), conn.LocalAddr(), conn.RemoteAddr())
+			}
+			conn.observeQueuedPacket(pk, &conn.bufferedObservers, len(conn.bufferedSend))
 		}
 	}()
 	admit(func() bool {
@@ -57,7 +62,7 @@ func (conn *Conn) WritePacketGuarded(pk packet.Packet, admit PacketAdmission) er
 			return false
 		}
 		locked = true
-		if conn.ctx.Err() != nil || conn.shieldID.Load() != shield || conn.actorIDs.Load() != translation {
+		if conn.ctx.Err() != nil || conn.shieldID.Load() != shield {
 			return false
 		}
 		switch conn.selectLocked(pk, false) {
@@ -66,42 +71,12 @@ func (conn *Conn) WritePacketGuarded(pk packet.Packet, admit PacketAdmission) er
 		case PacketHoldRelease:
 			released = conn.queueHeldLocked()
 		}
-		for _, part := range encoded {
-			conn.bufferedSend = append(conn.bufferedSend, part.wire)
-		}
+		conn.bufferedSend = append(conn.bufferedSend, wire)
 		queued = true
 		return true
 	})
 	if !queued {
 		return ErrPacketNotAdmitted
 	}
-	observeHeldRelease(released)
-	for _, part := range encoded {
-		if conn.observes(part.header.PacketID) {
-			conn.observe(part.header, bytes.Clone(part.wire[part.payloadAt:]), conn.LocalAddr(), conn.RemoteAddr())
-		}
-	}
-	conn.observeQueuedPacket(pk, &conn.bufferedObservers, len(conn.bufferedSend))
 	return nil
-}
-
-func (conn *Conn) encodeGuardedPacket(pk packet.Packet, shield int32, translation *protocol.ActorIDTranslation) ([]guardedPacketBytes, error) {
-	conn.sendMu.Lock()
-	defer conn.sendMu.Unlock()
-	if conn.ctx.Err() != nil {
-		return nil, conn.closeErr("write packet")
-	}
-	buf := internal.BufferPool.Get().(*bytes.Buffer)
-	defer func() {
-		buf.Reset()
-		internal.BufferPool.Put(buf)
-	}()
-	var header packet.Header
-	var encoded []guardedPacketBytes
-	for _, converted := range conn.proto.ConvertFromLatest(pk, conn) {
-		buf.Reset()
-		payloadAt := EncodePacket(buf, &header, converted, conn.proto, shield, translation)
-		encoded = append(encoded, guardedPacketBytes{header, bytes.Clone(buf.Bytes()), payloadAt})
-	}
-	return encoded, nil
 }
