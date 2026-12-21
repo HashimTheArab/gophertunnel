@@ -5,6 +5,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	keepClick := false
 	click := guardedBlockClick()
 	hold := conn.NewPacketHold()
-	rule := PacketHoldRule{Limit: 10, SelectReadOnly: true, Select: func(pk packet.Packet) PacketHoldDecision {
+	rule := PacketHoldRule{Limit: 10, Select: func(pk packet.Packet) PacketHoldDecision {
 		if pk.ID() == 700 || keepClick && pk == click {
 			return PacketHoldKeep
 		}
@@ -69,10 +70,8 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 		t.Fatalf("refused write error = %v", err)
 	}
 	keepClick = true
-	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
-		if publish() {
-			t.Error("guarded write was parked")
-		}
+	if err := conn.WriteBlockClickGuarded(click, func(func() bool) {
+		t.Error("a click the hold keeps reached admission")
 	}); !errors.Is(err, ErrPacketNotAdmitted) {
 		t.Fatalf("held write error = %v", err)
 	}
@@ -83,24 +82,14 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if conn.SupportsGuardedBlockClicks() {
-		t.Error("a mutable selector advertised guarded clicks")
-	}
-	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
-		if publish() {
-			t.Error("guarded write accepted a hold without a read-only selector")
-		}
+	if err := conn.WriteBlockClickGuarded(click, func(func() bool) {
+		t.Error("a click its selector changed reached admission")
 	}); !errors.Is(err, ErrPacketNotAdmitted) {
-		t.Fatalf("mutable selector write error = %v", err)
+		t.Fatalf("changed click error = %v", err)
 	}
-	if click.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0] != 0 {
-		t.Fatal("guarded write ran the mutable selector")
-	}
+	click.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0]--
 	if err := hold.Set(rule); err != nil {
 		t.Fatal(err)
-	}
-	if !conn.SupportsGuardedBlockClicks() {
-		t.Error("a read-only selector did not advertise guarded clicks")
 	}
 	if len(conn.bufferedSend) != 0 || len(conn.holds.parked) != 1 || len(events) != 0 {
 		t.Fatal("refused write changed the batch, hold or observers")
@@ -145,36 +134,106 @@ func TestConn_GuardedWriteCanShareAReadOnlyClick(t *testing.T) {
 	writes.Wait()
 }
 
-func TestConn_GuardedWriteFromRawObserverRefusesBusyQueue(t *testing.T) {
+func TestConn_GuardedWriteWaitsForBusyQueue(t *testing.T) {
 	conn, _ := newSendDelayConn(t)
-	var traced bool
-	conn.packetFunc = func(packet.Header, []byte, net.Addr, net.Addr) {
-		traced = true
-		err := conn.WriteBlockClickGuarded(guardedBlockClick(), func(func() bool) {
-			t.Error("admission ran while the raw observer held the queue")
-		})
-		if !errors.Is(err, ErrPacketNotAdmitted) {
-			t.Errorf("reentrant write error = %v", err)
-		}
+	conn.sendMu.Lock()
+	if !conn.SupportsGuardedBlockClicks() {
+		t.Error("a busy queue hid guarded click support")
 	}
-	writeAll(t, conn, 700)
-	if !traced || len(conn.bufferedSend) != 1 {
-		t.Fatal("raw observation changed the pending batch")
+	var released atomic.Bool
+	started, result := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(started)
+		result <- conn.WriteBlockClickGuarded(guardedBlockClick(), func(publish func() bool) {
+			if !released.Load() {
+				t.Error("admission ran while another writer held the queue")
+			}
+			publish()
+		})
+	}()
+	<-started
+	select {
+	case err := <-result:
+		t.Errorf("write returned %v without waiting for the queue", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	released.Store(true)
+	conn.sendMu.Unlock()
+	if t.Failed() {
+		return
+	}
+	if err := <-result; err != nil || len(conn.bufferedSend) != 1 {
+		t.Fatalf("write error = %v, pending packets = %d", err, len(conn.bufferedSend))
 	}
 }
 
-func TestConn_GuardedWriteDoesNotWaitForQueue(t *testing.T) {
+func TestConn_GuardedWriteOrdersHoldChangesAfterPublication(t *testing.T) {
 	conn, _ := newSendDelayConn(t)
-	err := conn.WriteBlockClickGuarded(guardedBlockClick(), func(publish func() bool) {
-		conn.sendMu.Lock()
-		defer conn.sendMu.Unlock()
-		if publish() {
-			t.Error("busy queue admitted the packet")
+	hold := conn.NewPacketHold()
+	keepMarker := func(pk packet.Packet) PacketHoldDecision {
+		if pk.ID() == 700 {
+			return PacketHoldKeep
 		}
-	})
-	if !errors.Is(err, ErrPacketNotAdmitted) || len(conn.bufferedSend) != 0 {
-		t.Fatalf("busy write error = %v, pending packets = %d", err, len(conn.bufferedSend))
+		return PacketHoldSend
 	}
+	if err := hold.Set(PacketHoldRule{Limit: 10, Select: keepMarker}); err != nil {
+		t.Fatal(err)
+	}
+	writeAll(t, conn, 700)
+	click := guardedBlockClick()
+	changed := make(chan error, 1)
+	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
+		if conn.sendMu.TryLock() {
+			conn.sendMu.Unlock()
+			t.Error("a hold change can land between selection and publication")
+		}
+		go func() {
+			changed <- hold.Set(PacketHoldRule{Limit: 1, Select: func(pk packet.Packet) PacketHoldDecision {
+				if data, ok := pk.(*packet.InventoryTransaction); ok {
+					data.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0]++
+				}
+				return PacketHoldKeep
+			}})
+		}()
+		if !publish() {
+			t.Error("click did not publish")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-changed; err != nil {
+		t.Fatal(err)
+	}
+	var ids []uint32
+	for _, data := range conn.bufferedSend {
+		ids = append(ids, rawPacketID(data))
+	}
+	if want := []uint32{packet.IDInventoryTransaction, 700}; !slices.Equal(ids, want) {
+		t.Fatalf("pending packets = %v, want the click before the packet the new rule let go of: %v", ids, want)
+	}
+	if click.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0] != 0 {
+		t.Fatal("the new selector changed a click that was already selected")
+	}
+}
+
+func TestConn_GuardedWriteAcceptsTaggedItemBehindHold(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	if err := conn.NewPacketHold().Set(PacketHoldRule{Limit: 10, Select: func(packet.Packet) PacketHoldDecision { return PacketHoldSend }}); err != nil {
+		t.Fatal(err)
+	}
+	click := guardedBlockClick()
+	stack := &click.TransactionData.(*protocol.UseItemTransactionData).HeldItem.Stack
+	stack.NetworkID, stack.Count = 1, 1
+	stack.NBTData = map[string]any{"a": int32(1), "b": int32(2), "c": int32(3), "d": int32(4)}
+	for range 20 {
+		if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) { publish() }); err != nil {
+			t.Fatalf("tagged item: %v", err)
+		}
+	}
+}
+
+func TestConn_GuardedWriteNeedsBuiltInCodec(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
 	conn.proto = struct{ Protocol }{DefaultProtocol}
 	if conn.SupportsGuardedBlockClicks() {
 		t.Error("a custom converter advertised built-in guarded writes")

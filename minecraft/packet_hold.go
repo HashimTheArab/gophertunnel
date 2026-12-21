@@ -47,9 +47,6 @@ type PacketHoldRule struct {
 	// SelectableOnly shows Select only the packets written with WritePacketSelectable. Every other packet
 	// goes on as if Select let it through.
 	SelectableOnly bool
-	// SelectReadOnly permits Select to inspect guarded block clicks. Set it only
-	// when Select never changes the packet or anything it references.
-	SelectReadOnly bool
 }
 
 // manual reports whether the rule keeps selected packets until they are let go of.
