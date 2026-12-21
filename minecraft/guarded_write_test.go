@@ -83,6 +83,9 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
+	if conn.SupportsGuardedBlockClicks() {
+		t.Error("a mutable selector advertised guarded clicks")
+	}
 	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
 		if publish() {
 			t.Error("guarded write accepted a hold without a read-only selector")
@@ -95,6 +98,9 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	}
 	if err := hold.Set(rule); err != nil {
 		t.Fatal(err)
+	}
+	if !conn.SupportsGuardedBlockClicks() {
+		t.Error("a read-only selector did not advertise guarded clicks")
 	}
 	if len(conn.bufferedSend) != 0 || len(conn.holds.parked) != 1 || len(events) != 0 {
 		t.Fatal("refused write changed the batch, hold or observers")

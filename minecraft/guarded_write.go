@@ -54,7 +54,7 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 		if conn.ctx.Err() != nil || conn.shieldID.Load() != click.shield {
 			return false
 		}
-		if hold := conn.holds.manual; hold != nil && !hold.rule.SelectableOnly && !hold.rule.SelectReadOnly {
+		if !conn.supportsGuardedHoldLocked() {
 			return false
 		}
 		switch conn.selectLocked(pk, false) {
@@ -73,15 +73,28 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 	return nil
 }
 
-// SupportsGuardedBlockClicks reports whether this connection uses a codec
-// supported by WriteBlockClickGuarded. Check after protocol negotiation.
+// SupportsGuardedBlockClicks reports whether the negotiated codec and current
+// hold support guarded clicks. It also returns false while the queue is busy.
 func (conn *Conn) SupportsGuardedBlockClicks() bool {
+	if !conn.sendMu.TryLock() {
+		return false
+	}
+	defer conn.sendMu.Unlock()
+	return conn.supportsGuardedBlockClicksLocked()
+}
+
+func (conn *Conn) supportsGuardedBlockClicksLocked() bool {
 	switch conn.proto.(type) {
 	case proto, *proto, BasicProtocol, *BasicProtocol:
-		return true
+		return conn.ctx != nil && conn.ctx.Err() == nil && conn.supportsGuardedHoldLocked()
 	default:
 		return false
 	}
+}
+
+func (conn *Conn) supportsGuardedHoldLocked() bool {
+	hold := conn.holds.manual
+	return hold == nil || hold.rule.SelectableOnly || hold.rule.SelectReadOnly
 }
 
 type encodedBlockClick struct {
@@ -99,7 +112,7 @@ func (conn *Conn) encodeGuardedClick(pk *packet.InventoryTransaction) (encodedBl
 	if conn.ctx == nil || conn.ctx.Err() != nil {
 		return encodedBlockClick{}, net.ErrClosed
 	}
-	if !conn.SupportsGuardedBlockClicks() {
+	if !conn.supportsGuardedBlockClicksLocked() {
 		return encodedBlockClick{}, ErrPacketNotAdmitted
 	}
 	click := pk.CloneBlockClick()
