@@ -285,8 +285,12 @@ func (conn *Conn) parkLocked(pk packet.Packet) {
 // passed its context check before an Abort leaves held packets for the Abort to drop. The caller holds
 // sendMu.
 func (conn *Conn) releaseHeldLocked() {
+	observeHeldRelease(conn.queueHeldLocked())
+}
+
+func (conn *Conn) queueHeldLocked() []parkedPacket {
 	if conn.ctx != nil && conn.ctx.Err() != nil {
-		return
+		return nil
 	}
 	parked := conn.holds.parked
 	for _, p := range parked {
@@ -296,11 +300,15 @@ func (conn *Conn) releaseHeldLocked() {
 			conn.bufferedObservers = append(conn.bufferedObservers, packetCompletion{after: len(conn.bufferedSend), sent: p.sent})
 		}
 	}
+	conn.holds.parked = parked[:0]
+	return parked
+}
+
+func observeHeldRelease(parked []parkedPacket) {
 	for _, p := range parked {
 		if p.released != nil {
 			p.released()
 		}
 	}
 	clear(parked)
-	conn.holds.parked = parked[:0]
 }

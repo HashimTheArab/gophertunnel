@@ -840,14 +840,18 @@ func (conn *Conn) encodePacketsTo(dst *[][]byte, observers *[]packetCompletion, 
 			conn.parkLocked(pk)
 			continue
 		}
-		if conn.writeObserver != nil {
-			if sent := conn.writeObserver(pk); sent != nil {
-				*observers = append(*observers, packetCompletion{after: len(*target), sent: sent})
-			}
+		conn.observeQueuedPacket(pk, observers, len(*target))
+	}
+}
+
+func (conn *Conn) observeQueuedPacket(pk packet.Packet, observers *[]packetCompletion, after int) {
+	if conn.writeObserver != nil {
+		if sent := conn.writeObserver(pk); sent != nil {
+			*observers = append(*observers, packetCompletion{after: after, sent: sent})
 		}
-		if conn.queueObserver != nil {
-			conn.queueObserver(pk, false)
-		}
+	}
+	if conn.queueObserver != nil {
+		conn.queueObserver(pk, false)
 	}
 }
 
