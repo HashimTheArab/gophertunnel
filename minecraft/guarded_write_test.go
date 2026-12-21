@@ -19,11 +19,14 @@ func guardedBlockClick() *packet.InventoryTransaction {
 func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	conn, ids := newSendDelayConn(t)
 	conn.proto = &DefaultProtocol
-	keepClick := false
+	keepClick, retargetClick := false, false
 	click := guardedBlockClick()
 	if err := setPacketHold(conn, func(pk packet.Packet) PacketHoldDecision {
 		if pk.ID() == 700 || keepClick && pk == click {
 			return PacketHoldKeep
+		}
+		if retargetClick && pk == click {
+			click.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0]++
 		}
 		return PacketHoldRelease
 	}, 10); err != nil {
@@ -75,6 +78,15 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 		t.Fatalf("held write error = %v", err)
 	}
 	keepClick = false
+	retargetClick = true
+	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
+		if publish() {
+			t.Error("guarded write queued bytes for a target changed by the hold selector")
+		}
+	}); !errors.Is(err, ErrPacketNotAdmitted) {
+		t.Fatalf("retargeted write error = %v", err)
+	}
+	retargetClick = false
 	if len(conn.bufferedSend) != 0 || len(conn.holds.parked) != 1 || len(events) != 0 {
 		t.Fatal("refused write changed the batch, hold or observers")
 	}
