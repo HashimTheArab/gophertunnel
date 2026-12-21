@@ -20,8 +20,9 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	conn, ids := newSendDelayConn(t)
 	conn.proto = &DefaultProtocol
 	keepClick := false
+	click := guardedBlockClick()
 	if err := setPacketHold(conn, func(pk packet.Packet) PacketHoldDecision {
-		if pk.ID() == 700 || keepClick {
+		if pk.ID() == 700 || keepClick && pk == click {
 			return PacketHoldKeep
 		}
 		return PacketHoldRelease
@@ -54,16 +55,19 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 		}
 		events = append(events, "trace")
 	}
-	conn.SetWriteObserver(func(packet.Packet) func() {
+	conn.SetWriteObserver(func(pk packet.Packet) func() {
+		if pk != click {
+			t.Error("observer lost the logical packet identity")
+		}
 		events = append(events, "write")
 		return nil
 	})
 
-	if err := conn.WriteBlockClickGuarded(guardedBlockClick(), func(func() bool) {}); !errors.Is(err, ErrPacketNotAdmitted) {
+	if err := conn.WriteBlockClickGuarded(click, func(func() bool) {}); !errors.Is(err, ErrPacketNotAdmitted) {
 		t.Fatalf("refused write error = %v", err)
 	}
 	keepClick = true
-	if err := conn.WriteBlockClickGuarded(guardedBlockClick(), func(publish func() bool) {
+	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
 		if publish() {
 			t.Error("guarded write was parked")
 		}
@@ -75,7 +79,7 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 		t.Fatal("refused write changed the batch, hold or observers")
 	}
 
-	if err := conn.WriteBlockClickGuarded(guardedBlockClick(), func(publish func() bool) {
+	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
 		if !publish() || publish() {
 			t.Error("publish must queue exactly once")
 		}

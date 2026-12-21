@@ -40,7 +40,7 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 			if conn.observes(click.header.PacketID) {
 				conn.observe(click.header, bytes.Clone(click.wire[click.payloadAt:]), conn.LocalAddr(), conn.RemoteAddr())
 			}
-			conn.observeQueuedPacket(click.packet, &conn.bufferedObservers, len(conn.bufferedSend))
+			conn.observeQueuedPacket(pk, &conn.bufferedObservers, len(conn.bufferedSend))
 		}
 	}()
 	admit(func() bool {
@@ -51,7 +51,7 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 		if conn.ctx.Err() != nil || conn.shieldID.Load() != click.shield {
 			return false
 		}
-		switch conn.selectLocked(click.packet, false) {
+		switch conn.selectLocked(pk, false) {
 		case PacketHoldKeep:
 			return false
 		case PacketHoldRelease:
@@ -79,7 +79,6 @@ func (conn *Conn) SupportsGuardedBlockClicks() bool {
 }
 
 type encodedBlockClick struct {
-	packet    *packet.InventoryTransaction
 	header    packet.Header
 	wire      []byte
 	payloadAt int
@@ -101,7 +100,7 @@ func (conn *Conn) encodeGuardedClick(pk *packet.InventoryTransaction) (encodedBl
 	if click == nil {
 		return encodedBlockClick{}, ErrPacketNotAdmitted
 	}
-	encoded := encodedBlockClick{packet: click, shield: conn.shieldID.Load()}
+	encoded := encodedBlockClick{shield: conn.shieldID.Load()}
 	var buf bytes.Buffer
 	encoded.payloadAt = EncodePacket(&buf, &encoded.header, click, conn.proto, encoded.shield, nil)
 	encoded.wire = buf.Bytes()
