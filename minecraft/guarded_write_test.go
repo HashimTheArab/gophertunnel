@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ func guardedBlockClick() *packet.InventoryTransaction {
 
 func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	conn, ids := newSendDelayConn(t)
+	conn.proto = &DefaultProtocol
 	keepClick := false
 	if err := setPacketHold(conn, func(pk packet.Packet) PacketHoldDecision {
 		if pk.ID() == 700 || keepClick {
@@ -92,6 +94,22 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	}
 	expectSent(t, ids, 700, time.Second)
 	expectSent(t, ids, packet.IDInventoryTransaction, time.Second)
+}
+
+func TestConn_GuardedWriteSerializesSharedPacketMarshaling(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	click := guardedBlockClick()
+	var writes sync.WaitGroup
+	for range 2 {
+		writes.Go(func() {
+			for range 20 {
+				if err := conn.WriteBlockClickGuarded(click, func(func() bool) {}); !errors.Is(err, ErrPacketNotAdmitted) {
+					t.Errorf("refused write error = %v", err)
+				}
+			}
+		})
+	}
+	writes.Wait()
 }
 
 func TestConn_GuardedWriteDoesNotWaitForQueue(t *testing.T) {

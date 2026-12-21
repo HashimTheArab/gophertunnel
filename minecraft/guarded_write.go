@@ -24,23 +24,10 @@ var ErrPacketNotAdmitted = errors.New("minecraft: packet not admitted to the pen
 // would be parked by a hold is refused. Observers run after admission in queue
 // order. Raw observers see detached snapshots and cannot change the admitted click.
 func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit PacketAdmission) error {
-	if conn.ctx == nil || conn.ctx.Err() != nil {
-		return net.ErrClosed
+	click, err := conn.encodeGuardedClick(pk)
+	if err != nil {
+		return err
 	}
-	click, ok := pk.TransactionData.(*protocol.UseItemTransactionData)
-	if !ok || click.ActionType != protocol.UseItemActionClickBlock {
-		return ErrPacketNotAdmitted
-	}
-	switch conn.proto.(type) {
-	case proto, BasicProtocol, *BasicProtocol:
-	default:
-		return ErrPacketNotAdmitted
-	}
-	shield := conn.shieldID.Load()
-	var buf bytes.Buffer
-	var header packet.Header
-	payloadAt := EncodePacket(&buf, &header, pk, conn.proto, shield, nil)
-	wire := buf.Bytes()
 
 	var locked, queued bool
 	var released []parkedPacket
@@ -51,8 +38,8 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 		defer conn.sendMu.Unlock()
 		if queued {
 			observeHeldRelease(released)
-			if conn.observes(header.PacketID) {
-				conn.observe(header, bytes.Clone(wire[payloadAt:]), conn.LocalAddr(), conn.RemoteAddr())
+			if conn.observes(click.header.PacketID) {
+				conn.observe(click.header, bytes.Clone(click.wire[click.payloadAt:]), conn.LocalAddr(), conn.RemoteAddr())
 			}
 			conn.observeQueuedPacket(pk, &conn.bufferedObservers, len(conn.bufferedSend))
 		}
@@ -62,7 +49,7 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 			return false
 		}
 		locked = true
-		if conn.ctx.Err() != nil || conn.shieldID.Load() != shield {
+		if conn.ctx.Err() != nil || conn.shieldID.Load() != click.shield {
 			return false
 		}
 		switch conn.selectLocked(pk, false) {
@@ -71,7 +58,7 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 		case PacketHoldRelease:
 			released = conn.queueHeldLocked()
 		}
-		conn.bufferedSend = append(conn.bufferedSend, wire)
+		conn.bufferedSend = append(conn.bufferedSend, click.wire)
 		queued = true
 		return true
 	})
@@ -79,4 +66,33 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 		return ErrPacketNotAdmitted
 	}
 	return nil
+}
+
+type encodedBlockClick struct {
+	header    packet.Header
+	wire      []byte
+	payloadAt int
+	shield    int32
+}
+
+func (conn *Conn) encodeGuardedClick(pk *packet.InventoryTransaction) (encodedBlockClick, error) {
+	conn.sendMu.Lock()
+	defer conn.sendMu.Unlock()
+	if conn.ctx == nil || conn.ctx.Err() != nil {
+		return encodedBlockClick{}, net.ErrClosed
+	}
+	click, ok := pk.TransactionData.(*protocol.UseItemTransactionData)
+	if !ok || click.ActionType != protocol.UseItemActionClickBlock {
+		return encodedBlockClick{}, ErrPacketNotAdmitted
+	}
+	switch conn.proto.(type) {
+	case proto, *proto, BasicProtocol, *BasicProtocol:
+	default:
+		return encodedBlockClick{}, ErrPacketNotAdmitted
+	}
+	encoded := encodedBlockClick{shield: conn.shieldID.Load()}
+	var buf bytes.Buffer
+	encoded.payloadAt = EncodePacket(&buf, &encoded.header, pk, conn.proto, encoded.shield, nil)
+	encoded.wire = buf.Bytes()
+	return encoded, nil
 }
