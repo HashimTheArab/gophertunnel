@@ -76,20 +76,14 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 		t.Fatalf("held write error = %v", err)
 	}
 	keepClick = false
-	if err := hold.Set(PacketHoldRule{Limit: 10, Select: func(pk packet.Packet) PacketHoldDecision {
-		pk.(*packet.InventoryTransaction).TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0]++
-		return PacketHoldRelease
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.WriteBlockClickGuarded(click, func(func() bool) {
-		t.Error("a click its selector changed reached admission")
+	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
+		shield := conn.shieldID.Swap(conn.shieldID.Load() + 1)
+		if publish() {
+			t.Error("published a click encoded for another shield ID")
+		}
+		conn.shieldID.Store(shield)
 	}); !errors.Is(err, ErrPacketNotAdmitted) {
-		t.Fatalf("changed click error = %v", err)
-	}
-	click.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0]--
-	if err := hold.Set(rule); err != nil {
-		t.Fatal(err)
+		t.Fatalf("stale shield write error = %v", err)
 	}
 	if len(conn.bufferedSend) != 0 || len(conn.holds.parked) != 1 || len(events) != 0 {
 		t.Fatal("refused write changed the batch, hold or observers")
@@ -170,31 +164,32 @@ func TestConn_GuardedWriteWaitsForBusyQueue(t *testing.T) {
 func TestConn_GuardedWriteOrdersHoldChangesAfterPublication(t *testing.T) {
 	conn, _ := newSendDelayConn(t)
 	hold := conn.NewPacketHold()
-	keepMarker := func(pk packet.Packet) PacketHoldDecision {
+	changed := make(chan error, 1)
+	rule := PacketHoldRule{Limit: 10, Select: func(pk packet.Packet) PacketHoldDecision {
 		if pk.ID() == 700 {
 			return PacketHoldKeep
 		}
+		started := make(chan struct{})
+		go func() {
+			close(started)
+			changed <- hold.Set(PacketHoldRule{Limit: 1, Select: func(packet.Packet) PacketHoldDecision { return PacketHoldKeep }})
+		}()
+		<-started
+		time.Sleep(5 * time.Millisecond)
 		return PacketHoldSend
-	}
-	if err := hold.Set(PacketHoldRule{Limit: 10, Select: keepMarker}); err != nil {
+	}}
+	if err := hold.Set(rule); err != nil {
 		t.Fatal(err)
 	}
 	writeAll(t, conn, 700)
-	click := guardedBlockClick()
-	changed := make(chan error, 1)
-	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
+	if err := conn.WriteBlockClickGuarded(guardedBlockClick(), func(publish func() bool) {
 		if conn.sendMu.TryLock() {
 			conn.sendMu.Unlock()
 			t.Error("a hold change can land between selection and publication")
 		}
-		go func() {
-			changed <- hold.Set(PacketHoldRule{Limit: 1, Select: func(pk packet.Packet) PacketHoldDecision {
-				if data, ok := pk.(*packet.InventoryTransaction); ok {
-					data.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0]++
-				}
-				return PacketHoldKeep
-			}})
-		}()
+		if hold.rule.Limit != rule.Limit {
+			t.Error("the hold changed between selection and admission")
+		}
 		if !publish() {
 			t.Error("click did not publish")
 		}
@@ -210,25 +205,6 @@ func TestConn_GuardedWriteOrdersHoldChangesAfterPublication(t *testing.T) {
 	}
 	if want := []uint32{packet.IDInventoryTransaction, 700}; !slices.Equal(ids, want) {
 		t.Fatalf("pending packets = %v, want the click before the packet the new rule let go of: %v", ids, want)
-	}
-	if click.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0] != 0 {
-		t.Fatal("the new selector changed a click that was already selected")
-	}
-}
-
-func TestConn_GuardedWriteAcceptsTaggedItemBehindHold(t *testing.T) {
-	conn, _ := newSendDelayConn(t)
-	if err := conn.NewPacketHold().Set(PacketHoldRule{Limit: 10, Select: func(packet.Packet) PacketHoldDecision { return PacketHoldSend }}); err != nil {
-		t.Fatal(err)
-	}
-	click := guardedBlockClick()
-	stack := &click.TransactionData.(*protocol.UseItemTransactionData).HeldItem.Stack
-	stack.NetworkID, stack.Count = 1, 1
-	stack.NBTData = map[string]any{"a": int32(1), "b": int32(2), "c": int32(3), "d": int32(4)}
-	for range 20 {
-		if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) { publish() }); err != nil {
-			t.Fatalf("tagged item: %v", err)
-		}
 	}
 }
 

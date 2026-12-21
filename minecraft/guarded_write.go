@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net"
-	"reflect"
 
-	"github.com/sandertv/gophertunnel/minecraft/protocol"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
 
@@ -22,10 +20,11 @@ type PacketAdmission func(publish func() bool)
 var ErrPacketNotAdmitted = errors.New("minecraft: packet not admitted to the pending batch")
 
 // WriteBlockClickGuarded queues a block click using the default packet codec if
-// admit publishes it. Like WritePacket it waits for the packet queue, and the
-// wait, hold selection and encoding all finish before admit runs. A click is
-// refused if a manual hold would park it or its selector changes it. Observers
-// run after admission in queue order, with detached payloads for raw observers.
+// admit publishes it. Like WritePacket it waits for the packet queue, so it must
+// not be called from this connection's observers or selectors. Encoding, then
+// hold selection, finish before admit runs, and a click a manual hold would park
+// is refused. Observers run after admission in queue order, with detached
+// payloads for raw observers.
 // The caller must keep pk and its contents read-only until the method returns,
 // including during admission and observation.
 func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit PacketAdmission) error {
@@ -41,14 +40,15 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 	if conn.ctx.Err() != nil {
 		return conn.closeErr("write packet")
 	}
-	decision, ok := conn.selectBlockClickLocked(pk)
-	if !ok {
-		return ErrPacketNotAdmitted
-	}
 	var header packet.Header
 	var buf bytes.Buffer
-	payloadAt := EncodePacket(&buf, &header, owned, conn.proto, conn.shieldID.Load(), nil)
+	shield := conn.shieldID.Load()
+	payloadAt := EncodePacket(&buf, &header, owned, conn.proto, shield, nil)
 	wire := buf.Bytes()
+	decision := conn.selectLocked(pk, false)
+	if decision == PacketHoldKeep {
+		return ErrPacketNotAdmitted
+	}
 
 	var queued bool
 	var released []parkedPacket
@@ -63,7 +63,8 @@ func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit 
 		conn.observeQueuedPacket(pk, &conn.bufferedObservers, len(conn.bufferedSend))
 	}()
 	admit(func() bool {
-		if queued || conn.ctx.Err() != nil {
+		// SetGameData can change the shield ID without sendMu.
+		if queued || conn.ctx.Err() != nil || conn.shieldID.Load() != shield {
 			return false
 		}
 		if decision == PacketHoldRelease {
@@ -92,19 +93,4 @@ func (conn *Conn) encodesDefaultPackets() bool {
 	default:
 		return false
 	}
-}
-
-// selectBlockClickLocked runs the manual hold's selector on pk, reporting false
-// if the hold would park the click or its selector changed it. The caller holds
-// sendMu.
-func (conn *Conn) selectBlockClickLocked(pk *packet.InventoryTransaction) (PacketHoldDecision, bool) {
-	hold := conn.holds.manual
-	if hold == nil || hold.rule.SelectableOnly {
-		return PacketHoldSend, true
-	}
-	before := pk.CloneBlockClick()
-	data := before.TransactionData.(*protocol.UseItemTransactionData)
-	data.HeldItem.Stack = data.HeldItem.Stack.Clone()
-	decision := hold.rule.Select(pk)
-	return decision, decision != PacketHoldKeep && reflect.DeepEqual(pk, before)
 }
