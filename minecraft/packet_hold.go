@@ -11,7 +11,7 @@ import (
 
 // PacketSelector decides what a manual PacketHold does with each packet written. It runs synchronously
 // under the connection's packet write lock, once per logical packet, so it must be short and nonblocking,
-// must not write to or reconfigure the connection, and must not change or retain the packet.
+// must not write to or reconfigure the connection, and must not retain the packet.
 type PacketSelector func(packet.Packet) PacketHoldDecision
 
 // PacketHoldDecision is what a manual PacketHold does with one packet.

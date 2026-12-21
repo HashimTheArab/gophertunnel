@@ -1,6 +1,7 @@
 package minecraft
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"slices"
@@ -205,6 +206,25 @@ func TestConn_GuardedWriteOrdersHoldChangesAfterPublication(t *testing.T) {
 	}
 	if want := []uint32{packet.IDInventoryTransaction, 700}; !slices.Equal(ids, want) {
 		t.Fatalf("pending packets = %v, want the click before the packet the new rule let go of: %v", ids, want)
+	}
+}
+
+func TestConn_GuardedWriteIgnoresSelectorEdits(t *testing.T) {
+	plain, _ := newSendDelayConn(t)
+	held, _ := newSendDelayConn(t)
+	if err := held.NewPacketHold().Set(PacketHoldRule{Limit: 10, Select: func(pk packet.Packet) PacketHoldDecision {
+		pk.(*packet.InventoryTransaction).TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0]++
+		return PacketHoldSend
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, conn := range []*Conn{plain, held} {
+		if err := conn.WriteBlockClickGuarded(guardedBlockClick(), func(publish func() bool) { publish() }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(plain.bufferedSend[0], held.bufferedSend[0]) {
+		t.Fatal("a selector's edit reached the wire")
 	}
 }
 

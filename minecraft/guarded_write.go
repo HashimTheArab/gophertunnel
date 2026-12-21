@@ -21,10 +21,10 @@ var ErrPacketNotAdmitted = errors.New("minecraft: packet not admitted to the pen
 
 // WriteBlockClickGuarded queues a block click using the default packet codec if
 // admit publishes it. Like WritePacket it waits for the packet queue, so it must
-// not be called from this connection's observers or selectors. Encoding, then
-// hold selection, finish before admit runs, and a click a manual hold would park
-// is refused. Observers run after admission in queue order, with detached
-// payloads for raw observers.
+// not be called from this connection's observers or selectors. The click is
+// encoded before a manual hold selects it, so a selector's edits are not sent,
+// and a click the hold would park is refused. Observers run after admission in
+// queue order, with detached payloads for raw observers.
 // The caller must keep pk and its contents read-only until the method returns,
 // including during admission and observation.
 func (conn *Conn) WriteBlockClickGuarded(pk *packet.InventoryTransaction, admit PacketAdmission) error {
