@@ -19,17 +19,16 @@ func guardedBlockClick() *packet.InventoryTransaction {
 func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 	conn, ids := newSendDelayConn(t)
 	conn.proto = &DefaultProtocol
-	keepClick, retargetClick := false, false
+	keepClick := false
 	click := guardedBlockClick()
-	if err := setPacketHold(conn, func(pk packet.Packet) PacketHoldDecision {
+	hold := conn.NewPacketHold()
+	rule := PacketHoldRule{Limit: 10, SelectReadOnly: true, Select: func(pk packet.Packet) PacketHoldDecision {
 		if pk.ID() == 700 || keepClick && pk == click {
 			return PacketHoldKeep
 		}
-		if retargetClick && pk == click {
-			click.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0]++
-		}
 		return PacketHoldRelease
-	}, 10); err != nil {
+	}}
+	if err := hold.Set(rule); err != nil {
 		t.Fatal(err)
 	}
 	var events []string
@@ -78,15 +77,25 @@ func TestConn_GuardedWritePublishesBeforeObservation(t *testing.T) {
 		t.Fatalf("held write error = %v", err)
 	}
 	keepClick = false
-	retargetClick = true
+	if err := hold.Set(PacketHoldRule{Limit: 10, Select: func(pk packet.Packet) PacketHoldDecision {
+		pk.(*packet.InventoryTransaction).TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0]++
+		return PacketHoldRelease
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := conn.WriteBlockClickGuarded(click, func(publish func() bool) {
 		if publish() {
-			t.Error("guarded write queued bytes for a target changed by the hold selector")
+			t.Error("guarded write accepted a hold without a read-only selector")
 		}
 	}); !errors.Is(err, ErrPacketNotAdmitted) {
-		t.Fatalf("retargeted write error = %v", err)
+		t.Fatalf("mutable selector write error = %v", err)
 	}
-	retargetClick = false
+	if click.TransactionData.(*protocol.UseItemTransactionData).BlockPosition[0] != 0 {
+		t.Fatal("guarded write ran the mutable selector")
+	}
+	if err := hold.Set(rule); err != nil {
+		t.Fatal(err)
+	}
 	if len(conn.bufferedSend) != 0 || len(conn.holds.parked) != 1 || len(events) != 0 {
 		t.Fatal("refused write changed the batch, hold or observers")
 	}
