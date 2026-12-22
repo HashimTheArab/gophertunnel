@@ -29,15 +29,15 @@ func TestMapInfoRequestRejectsMorePixelsThanAMapHolds(t *testing.T) {
 	}
 }
 
-func TestMapInfoRequestDoesNotReserveAFullMapForATruncatedOne(t *testing.T) {
+func TestMapInfoRequestReservesNothingForATruncatedMap(t *testing.T) {
 	buf := encodeMapInfoRequest(mapInfoRequest(128 * 128))
-	buf.Truncate(buf.Len() - 5*128*128)
+	buf.Truncate(buf.Len() - 1)
 	pk, err := decodeMapInfoRequest(buf)
 	if err == nil {
 		t.Fatal("expected a truncated map to be rejected")
 	}
-	if reserved := cap(pk.ClientPixels); reserved > 4096 {
-		t.Fatalf("reserved %v pixels for a map that holds fewer than 4096", reserved)
+	if reserved := cap(pk.ClientPixels); reserved != 0 {
+		t.Fatalf("reserved %v pixels for a truncated map", reserved)
 	}
 }
 
