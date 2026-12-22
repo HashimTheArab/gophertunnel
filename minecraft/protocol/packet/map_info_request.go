@@ -4,6 +4,12 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 )
 
+// maxMapPixels is the number of pixels in a full 128x128 map.
+const maxMapPixels = 128 * 128
+
+// mapPixelSize is the encoded size of a protocol.PixelRequest: a four byte colour and a two byte index.
+const mapPixelSize = 6
+
 // MapInfoRequest is sent by the client to request the server to deliver information of a certain map in the
 // inventory of the player. The server should respond with a ClientBoundMapItemData packet.
 type MapInfoRequest struct {
@@ -22,5 +28,5 @@ func (*MapInfoRequest) ID() uint32 {
 
 func (pk *MapInfoRequest) Marshal(io protocol.IO) {
 	io.Varint64(&pk.MapID)
-	protocol.SliceUint32Length(io, &pk.ClientPixels)
+	protocol.SliceUint32LengthMax(io, &pk.ClientPixels, maxMapPixels, mapPixelSize)
 }
