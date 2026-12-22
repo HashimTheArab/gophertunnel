@@ -41,6 +41,16 @@ func TestMapInfoRequestReservesNothingForATruncatedMap(t *testing.T) {
 	}
 }
 
+func TestMapInfoRequestWireFormat(t *testing.T) {
+	pk := &MapInfoRequest{MapID: -2, ClientPixels: []protocol.PixelRequest{
+		{Colour: color.RGBA{R: 1, G: 2, B: 3, A: 4}, Index: 0x0506},
+	}}
+	want := []byte{3, 1, 0, 0, 0, 1, 2, 3, 4, 6, 5}
+	if got := encodeMapInfoRequest(pk).Bytes(); !bytes.Equal(got, want) {
+		t.Fatalf("encoded %v, want %v", got, want)
+	}
+}
+
 func mapInfoRequest(pixels int) *MapInfoRequest {
 	pk := &MapInfoRequest{MapID: -4294967295, ClientPixels: make([]protocol.PixelRequest, pixels)}
 	for i := range pk.ClientPixels {

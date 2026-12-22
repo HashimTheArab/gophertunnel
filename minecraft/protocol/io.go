@@ -118,7 +118,8 @@ func SliceUint32LengthMax[T any, S ~*[]T, A PtrMarshaler[T]](r IO, x S, maxLengt
 	r.Uint32(&count)
 	if limit, ok := r.(sliceReader); ok {
 		limit.SliceLength(count, maxLength)
-		limit.SliceLength(count*minElementSize, maxLength*minElementSize)
+		size := count * minElementSize
+		limit.SliceLength(size, size)
 	}
 	sliceOfLen[T, S, A](r, count, x, maxLength)
 }
