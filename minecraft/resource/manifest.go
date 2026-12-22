@@ -28,6 +28,8 @@ type Manifest struct {
 	// Capabilities are the different features that the pack makes use of that aren't necessarily enabled by
 	// default. For a list of options, see below.
 	Capabilities []Capability `json:"capabilities,omitempty"`
+	// Subpacks lists the variants of the pack a player can choose between, in manifest order.
+	Subpacks Subpacks `json:"subpacks,omitempty"`
 	// Metadata contains additional information about the pack that is otherwise optional.
 	Metadata *Metadata `json:"metadata,omitempty"`
 
@@ -41,6 +43,34 @@ type Manifest struct {
 //	                        to call and manipulate custom UI.
 //	chemistry:              Allows the pack to add, change or replace Chemistry functionality.
 type Capability string
+
+// Subpack is a variant of a pack, whose files replace those of the main pack when it is selected.
+type Subpack struct {
+	// FolderName is the directory under subpacks/ holding the variant's files. It is the name that selects the
+	// subpack in packets.
+	FolderName string `json:"folder_name"`
+	// Name is the name shown to players. It may be empty.
+	Name string `json:"name"`
+}
+
+// Subpacks is a manifest's list of subpacks. Entries that cannot be read or have no folder name are left out
+// rather than failing the whole manifest.
+type Subpacks []Subpack
+
+// UnmarshalJSON keeps the usable entries of a manifest's subpack list.
+func (s *Subpacks) UnmarshalJSON(b []byte) error {
+	*s = nil
+	var entries []json.RawMessage
+	_ = json.Unmarshal(b, &entries)
+	for _, entry := range entries {
+		var subpack Subpack
+		_ = json.Unmarshal(entry, &subpack)
+		if subpack.FolderName != "" {
+			*s = append(*s, subpack)
+		}
+	}
+	return nil
+}
 
 // Header is the header of a resource pack. It contains information that applies to the entire resource pack,
 // such as the name of the resource pack.

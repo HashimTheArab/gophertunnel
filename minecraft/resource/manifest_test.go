@@ -2,6 +2,7 @@ package resource
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -46,5 +47,25 @@ func TestManifestVersionStrings(t *testing.T) {
 	}
 	if m.Header.Version != (Version{1, 0, 0}) || m.Modules[0].Version != (Version{2, 0, 0}) {
 		t.Fatalf("partial versions = %v, %v", m.Header.Version, m.Modules[0].Version)
+	}
+}
+
+// A manifest keeps its readable subpacks in order, and a broken list never fails the pack.
+func TestManifestSubpacks(t *testing.T) {
+	for text, want := range map[string]Subpacks{
+		`[{"folder_name": "low", "name": "Low", "memory_tier": 1}, {"folder_name": "high", "name": "High"}]`: {{"low", "Low"}, {"high", "High"}},
+		`[{"folder_name": "low", "name": 5}]`:                 {{FolderName: "low"}},
+		`[{"name": "No folder"}, 3, {"folder_name": "high"}]`: {{FolderName: "high"}},
+		`{"folder_name": "low"}`:                              nil,
+		`"low"`:                                               nil,
+		`null`:                                                nil,
+	} {
+		var m Manifest
+		if err := json.Unmarshal([]byte(`{"subpacks": `+text+`, "header": {"version": [1, 0, 0]}}`), &m); err != nil {
+			t.Fatalf("subpacks %s: %v", text, err)
+		}
+		if !slices.Equal(m.Subpacks, want) {
+			t.Errorf("subpacks %s = %v, want %v", text, m.Subpacks, want)
+		}
 	}
 }
