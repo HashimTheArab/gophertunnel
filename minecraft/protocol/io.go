@@ -105,9 +105,15 @@ func SliceUint8Length[T any, S *[]T, A PtrMarshaler[T]](r IO, x S) {
 
 // SliceUint32Length reads/writes a slice of T with a uint32 prefix.
 func SliceUint32Length[T any, S ~*[]T, A PtrMarshaler[T]](r IO, x S) {
+	SliceUint32LengthMax[T, S, A](r, x, maxSliceLength)
+}
+
+// SliceUint32LengthMax reads/writes a slice of T with a uint32 prefix, for slices that may legitimately hold more
+// elements than SliceUint32Length accepts. A Reader with limits enabled rejects more than maxLength elements.
+func SliceUint32LengthMax[T any, S ~*[]T, A PtrMarshaler[T]](r IO, x S, maxLength uint32) {
 	count := uint32(len(*x))
 	r.Uint32(&count)
-	SliceOfLen[T, S, A](r, count, x)
+	sliceOfLen[T, S, A](r, count, x, maxLength)
 }
 
 // FuncSliceUint32Length reads/writes a slice of T using function f with a uint32 length prefix.
@@ -135,9 +141,13 @@ const maxSliceLength = 4096
 
 // SliceOfLen reads/writes the elements of a slice of type T with length l.
 func SliceOfLen[T any, S ~*[]T, A PtrMarshaler[T]](r IO, l uint32, x S) {
+	sliceOfLen[T, S, A](r, l, x, maxSliceLength)
+}
+
+func sliceOfLen[T any, S ~*[]T, A PtrMarshaler[T]](r IO, l uint32, x S, maxLength uint32) {
 	limit, ok := r.(sliceReader)
 	if ok {
-		limit.SliceLength(l, maxSliceLength)
+		limit.SliceLength(l, maxLength)
 		*x = make([]T, l)
 	}
 
