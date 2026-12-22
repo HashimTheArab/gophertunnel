@@ -148,7 +148,11 @@ func sliceOfLen[T any, S ~*[]T, A PtrMarshaler[T]](r IO, l uint32, x S, maxLengt
 	limit, ok := r.(sliceReader)
 	if ok {
 		limit.SliceLength(l, maxLength)
-		*x = make([]T, min(l, maxSliceLength))
+		initialLength := l
+		if maxLength > maxSliceLength {
+			initialLength = min(l, maxSliceLength)
+		}
+		*x = make([]T, initialLength)
 	}
 
 	for i := uint32(0); i < l; i++ {
