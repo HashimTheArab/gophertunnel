@@ -245,3 +245,38 @@ func TestConn_WriteHooksAbortDuringDispatch(t *testing.T) {
 		t.Fatal(events)
 	}
 }
+
+type abortingTransport struct {
+	net.Conn
+	onAbort func()
+}
+
+func (w abortingTransport) Abort() error {
+	w.onAbort()
+	return w.Conn.Close()
+}
+
+func TestConn_WriteHooksAbortBeforeTransportTeardown(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	conn.conn = abortingTransport{Conn: conn.conn, onAbort: func() {
+		conn.delay.mu.Lock()
+		defer conn.delay.unlock()
+		if len(conn.delay.held) > 0 {
+			conn.delay.held[0].due = time.Time{}
+			_ = conn.delay.releaseLocked(false)
+		}
+	}}
+	if err := setSendDelay(conn, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	conn.SetWriteHooks(func(packet.Packet) WriteHooks {
+		return WriteHooks{Begin: func() { t.Error("delayed write began after abort") }}
+	})
+	writeAll(t, conn, 700)
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Abort(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -3177,6 +3177,7 @@ func (conn *Conn) abort(cause error) error {
 	// Closing some transports, such as NetherNet, waits for the peer to acknowledge what was written.
 	// Abort one of those before release, so this also ends a Close already waiting inside release.
 	if c, ok := conn.conn.(interface{ Abort() error }); ok {
+		conn.delay.drop()
 		conn.cancel(cause)
 		return errors.Join(c.Abort(), conn.release(cause, false))
 	}
