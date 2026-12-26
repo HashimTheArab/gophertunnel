@@ -177,3 +177,71 @@ func TestConn_SplitBatchesKeepOwnersAcrossBufferedAndBypassWrites(t *testing.T) 
 		})
 	}
 }
+
+func TestConn_WriteHooksAtFinalBatch(t *testing.T) {
+	for _, failAt := range []int{0, 2} {
+		conn, _ := newSendDelayConn(t)
+		writer := &splitBatchTransport{failAt: failAt}
+		conn.delay.w = writer
+		conn.proto = expandingWriteProtocol{DefaultProtocol}
+		if err := setSendDelay(conn, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		var events []string
+		conn.SetWriteHooks(func(pk packet.Packet) WriteHooks {
+			id := pk.ID()
+			record := func(phase string) func() {
+				return func() { events = append(events, fmt.Sprintf("%d %s %d", id, phase, writer.writes)) }
+			}
+			return WriteHooks{Begin: record("begin"), Sent: record("sent"), Failed: record("failed")}
+		})
+		writeAll(t, conn, 700, 701, 702)
+		if err := conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 0 {
+			t.Fatalf("delayed batch began early: %v", events)
+		}
+		err := setSendDelay(conn, 0)
+		end := "sent"
+		if failAt != 0 {
+			end = "failed"
+			if !errors.Is(err, net.ErrClosed) {
+				t.Fatal(err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"700 begin 0", "700 sent 1", "701 begin 1", "702 begin 1", "701 " + end + " 2", "702 " + end + " 2"}
+		if !slices.Equal(events, want) {
+			t.Fatalf("events = %v, want %v", events, want)
+		}
+	}
+}
+
+func TestConn_WriteHooksAbortDuringDispatch(t *testing.T) {
+	conn, _ := newSendDelayConn(t)
+	if err := setPacketHold(conn, holdIDs(700, 701), 10); err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	conn.SetWriteHooks(func(pk packet.Packet) WriteHooks {
+		id := pk.ID()
+		return WriteHooks{
+			Begin:  func() { events = append(events, fmt.Sprintf("begin %d", id)) },
+			Sent:   func() { events = append(events, fmt.Sprintf("sent %d", id)); conn.delay.drop() },
+			Failed: func() { events = append(events, fmt.Sprintf("failed %d", id)) },
+		}
+	})
+	writeAll(t, conn, 700, 701)
+	conn.SetWriteObserver(nil)
+	if err := conn.Flush(); err != nil || len(events) != 0 {
+		t.Fatalf("held %v: %v", events, err)
+	}
+	if err := setPacketHold(conn, nil, 0); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("release: %v", err)
+	}
+	if !slices.Equal(events, []string{"begin 700", "begin 701", "sent 700", "failed 701"}) {
+		t.Fatal(events)
+	}
+}

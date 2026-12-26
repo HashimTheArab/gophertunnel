@@ -201,7 +201,7 @@ type packetHolds struct {
 type parkedPacket struct {
 	data     []byte
 	extra    [][]byte
-	sent     func()
+	hooks    WriteHooks
 	released func()
 }
 
@@ -268,7 +268,7 @@ func (conn *Conn) parkLocked(pk packet.Packet) {
 	}
 	clear(holds.scratch)
 	if conn.writeObserver != nil {
-		p.sent = conn.writeObserver(pk)
+		p.hooks = conn.writeObserver(pk)
 	}
 	if conn.queueObserver != nil {
 		p.released = conn.queueObserver(pk, true)
@@ -292,9 +292,7 @@ func (conn *Conn) releaseHeldLocked() {
 	for _, p := range parked {
 		conn.bufferedSend = append(conn.bufferedSend, p.data)
 		conn.bufferedSend = append(conn.bufferedSend, p.extra...)
-		if p.sent != nil {
-			conn.bufferedObservers = append(conn.bufferedObservers, packetCompletion{after: len(conn.bufferedSend), sent: p.sent})
-		}
+		conn.bufferedObservers = p.hooks.appendTo(conn.bufferedObservers, len(conn.bufferedSend))
 	}
 	for _, p := range parked {
 		if p.released != nil {

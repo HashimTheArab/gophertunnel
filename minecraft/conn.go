@@ -353,7 +353,7 @@ type Conn struct {
 	// delayNext is a delay a PacketHold turned on, which the next flush starts after submitting its batch.
 	// Guarded by encMu.
 	delayNext         time.Duration
-	writeObserver     WriteObserver
+	writeObserver     func(packet.Packet) WriteHooks
 	queueObserver     QueueObserver
 	bufferedObservers []packetCompletion
 	// bufferedSend holds marshaled packets until the next Flush.
@@ -700,6 +700,27 @@ type WriteObserver func(packet.Packet) func()
 // SetWriteObserver replaces the observer for future packet captures. Passing nil stops new captures.
 // Packets already captured retain their original completion functions, even when they are still buffered.
 func (conn *Conn) SetWriteObserver(observer WriteObserver) {
+	if observer == nil {
+		conn.SetWriteHooks(nil)
+		return
+	}
+	conn.SetWriteHooks(func(pk packet.Packet) WriteHooks {
+		return WriteHooks{Sent: observer(pk)}
+	})
+}
+
+// WriteHooks observes the transport write of a logical packet's final wire batch.
+// Begin runs immediately before the write, after any hold or delay. Sent runs on
+// acceptance, Failed on a write error, short write or abort before completion.
+// A packet discarded before its batch starts gets no callbacks. Each hook is optional.
+type WriteHooks struct {
+	Begin, Sent, Failed func()
+}
+
+// SetWriteHooks replaces the same observer as SetWriteObserver. Its capture,
+// locking and packet lifetime rules apply to all hooks. All Begin calls for a
+// batch precede its write, then results run in packet order. Hooks must not panic.
+func (conn *Conn) SetWriteHooks(observer func(packet.Packet) WriteHooks) {
 	conn.sendMu.Lock()
 	conn.writeObserver = observer
 	conn.sendMu.Unlock()
@@ -841,9 +862,7 @@ func (conn *Conn) encodePacketsTo(dst *[][]byte, observers *[]packetCompletion, 
 			continue
 		}
 		if conn.writeObserver != nil {
-			if sent := conn.writeObserver(pk); sent != nil {
-				*observers = append(*observers, packetCompletion{after: len(*target), sent: sent})
-			}
+			*observers = conn.writeObserver(pk).appendTo(*observers, len(*target))
 		}
 		if conn.queueObserver != nil {
 			conn.queueObserver(pk, false)

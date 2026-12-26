@@ -34,8 +34,15 @@ type delayWriter struct {
 // packetCompletion ties one logical packet to its last wire packet in the current encoder submission.
 // Protocol conversion can expand a logical packet across transport batches, so only the last completes it.
 type packetCompletion struct {
-	after int
-	sent  func()
+	after               int
+	begin, sent, failed func()
+}
+
+func (h WriteHooks) appendTo(dst []packetCompletion, after int) []packetCompletion {
+	if h.Begin == nil && h.Sent == nil && h.Failed == nil {
+		return dst
+	}
+	return append(dst, packetCompletion{after: after, begin: h.Begin, sent: h.Sent, failed: h.Failed})
 }
 
 // heldWrite is one encoded batch and the time it may be written.
@@ -99,19 +106,29 @@ func (d *delayWriter) writeLocked(data []byte, observers []packetCompletion) (n 
 	if d.aborted.Load() {
 		return 0, net.ErrClosed
 	}
-	n, err = d.w.Write(data)
+	for _, observe := range observers {
+		if observe.begin != nil {
+			observe.begin()
+		}
+	}
+	if !d.aborted.Load() {
+		n, err = d.w.Write(data)
+	}
 	if d.aborted.Load() {
 		err = net.ErrClosed
 	}
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
 	}
-	if err == nil {
-		for _, observe := range observers {
-			if d.aborted.Load() {
-				err = net.ErrClosed
-				break
+	for _, observe := range observers {
+		if err == nil && d.aborted.Load() {
+			err = net.ErrClosed
+		}
+		if err != nil {
+			if observe.failed != nil {
+				observe.failed()
 			}
+		} else if observe.sent != nil {
 			observe.sent()
 		}
 	}
