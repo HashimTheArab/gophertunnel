@@ -88,7 +88,9 @@ func (r *refreshingKeySet) VerifySignature(ctx context.Context, jwt string) ([]b
 	if payload, ok := r.tryVerify(jws, keys, keyID); ok {
 		return payload, nil
 	}
-	if len(keys) != 0 && keyID != "" && !r.knowsKeyID(keys, keyID) && time.Since(lastFetch) >= r.refreshInterval {
+	// A speculative cache miss may be a rotation even when the issuer reuses or omits the key ID.
+	unknown := keyID != "" && !r.knowsKeyID(keys, keyID)
+	if len(keys) != 0 && (lastFetch.IsZero() || unknown && time.Since(lastFetch) >= r.refreshInterval) {
 		keys, err := r.keysFromRemote(ctx, false)
 		if err != nil {
 			return nil, fmt.Errorf("minecraft/service: fetch jwks: %w", err)

@@ -149,10 +149,14 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, next := testJWK(t), publicJWK(t, key, "next")
+	old := testJWK(t)
 	sign := func(id string) string {
 		t.Helper()
-		signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, new(jose.SignerOptions).WithHeader("kid", id))
+		options := new(jose.SignerOptions)
+		if id != "" {
+			options.WithHeader("kid", id)
+		}
+		signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,9 +170,19 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 		}
 		return raw
 	}
-	current, unknown := sign("next"), sign("unknown")
-	for _, timing := range []string{"during", "after"} {
-		t.Run(timing, func(t *testing.T) {
+	unknown := sign("unknown")
+	for _, tc := range []struct {
+		name, id string
+		during   bool
+	}{
+		{"during", "next", true},
+		{"after", "next", false},
+		{"no key ID", "", false},
+		{"reused key ID", "kid", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := sign(tc.id)
+			next := publicJWK(t, key, tc.id)
 			synctest.Test(t, func(t *testing.T) {
 				issuer, _ := url.Parse("https://issuer.invalid")
 				started, release := make(chan struct{}), make(chan struct{})
@@ -194,13 +208,13 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 				warmed := make(chan error, 1)
 				go func() { warmed <- env.PreloadVerifier(t.Context()) }()
 				<-started
-				if timing == "after" {
+				if !tc.during {
 					close(release)
 					synctest.Wait()
 				}
 				verified := make(chan error, 1)
 				go func() { _, err := env.keySet.VerifySignature(t.Context(), current); verified <- err }()
-				if timing == "during" {
+				if tc.during {
 					synctest.Wait()
 					close(release)
 				}
