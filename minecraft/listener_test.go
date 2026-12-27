@@ -15,6 +15,19 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
 
+// A stopped listener must not wait for another caller's service discovery.
+func TestPreloadCancelledDuringDiscovery(t *testing.T) {
+	if err := authEnvGate.Acquire(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	defer authEnvGate.Release(1)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := PreloadAuthVerifier(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled preload: %v", err)
+	}
+}
+
 func TestListenConfigListenNetworkUsesExplicitNetwork(t *testing.T) {
 	t.Parallel()
 

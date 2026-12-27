@@ -25,6 +25,7 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/resource"
 	"github.com/sandertv/gophertunnel/minecraft/service"
 	"golang.org/x/oauth2"
+	"golang.org/x/sync/semaphore"
 )
 
 // errListenerDeliveryClosed stops a connection's read loop when the listener closes before the connection
@@ -356,8 +357,8 @@ func Listen(network, address string) (*Listener, error) {
 // authEnvCache holds authorization environment used to issue or verify
 // the multiplayer token for OpenID authentication. It is cached by authEnv.
 var (
-	authEnvCache   *service.AuthorizationEnvironment
-	authEnvCacheMu sync.Mutex
+	authEnvCache *service.AuthorizationEnvironment
+	authEnvGate  = semaphore.NewWeighted(1)
 )
 
 // authEnv returns the authorization environment that can be used for issuing
@@ -365,8 +366,10 @@ var (
 // This method is only called once and cached globally which means it will
 // use the HTTP client from the first caller's context (oauth2.HTTPClient).
 func authEnv(ctx context.Context) (*service.AuthorizationEnvironment, error) {
-	authEnvCacheMu.Lock()
-	defer authEnvCacheMu.Unlock()
+	if err := authEnvGate.Acquire(ctx, 1); err != nil {
+		return nil, err
+	}
+	defer authEnvGate.Release(1)
 	if authEnvCache != nil {
 		return authEnvCache, nil
 	}

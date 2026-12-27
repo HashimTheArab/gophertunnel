@@ -78,19 +78,18 @@ func (r *refreshingKeySet) VerifySignature(ctx context.Context, jwt string) ([]b
 	}
 
 	keys, lastFetch := r.keysFromCache()
+	if len(keys) == 0 {
+		// A login can share a warm-up that started before the issuer rotated its keys.
+		if _, err := r.keysFromRemote(ctx, false); err != nil {
+			return nil, fmt.Errorf("minecraft/service: fetch jwks: %w", err)
+		}
+		keys, lastFetch = r.keysFromCache()
+	}
 	if payload, ok := r.tryVerify(jws, keys, keyID); ok {
 		return payload, nil
 	}
-
-	// Refresh keys only when one of the following conditions is met:
-	// - We haven't fetched keys yet
-	// - We don't recognise the kid and it's been long enough since last fetch.
-	needsRefresh := len(keys) == 0
-	if !needsRefresh && keyID != "" && !r.knowsKeyID(keys, keyID) && time.Since(lastFetch) >= r.refreshInterval {
-		needsRefresh = true
-	}
-	if needsRefresh {
-		keys, err := r.keysFromRemote(ctx)
+	if len(keys) != 0 && keyID != "" && !r.knowsKeyID(keys, keyID) && time.Since(lastFetch) >= r.refreshInterval {
+		keys, err := r.keysFromRemote(ctx, false)
 		if err != nil {
 			return nil, fmt.Errorf("minecraft/service: fetch jwks: %w", err)
 		}
@@ -110,12 +109,16 @@ func (r *refreshingKeySet) keysFromCache() (keys []jose.JSONWebKey, lastFetch ti
 }
 
 // keysFromRemote refreshes keys from the JWKS endpoint, sharing one refresh between concurrent callers.
-func (r *refreshingKeySet) keysFromRemote(ctx context.Context) ([]jose.JSONWebKey, error) {
+func (r *refreshingKeySet) keysFromRemote(ctx context.Context, preload bool) ([]jose.JSONWebKey, error) {
 	ch := r.refresh.DoChan("", func() (any, error) {
 		keys, err := r.updateKeys()
 		if err == nil {
 			r.mu.Lock()
-			r.cachedKeys, r.lastFetch = keys, time.Now()
+			r.cachedKeys = keys
+			// A warm-up must leave one refresh available if the issuer rotates keys before login.
+			if !preload {
+				r.lastFetch = time.Now()
+			}
 			r.mu.Unlock()
 		}
 		return keys, err

@@ -1,16 +1,20 @@
 package service
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -59,7 +63,7 @@ func TestKeysFromRemotePublishesCacheBeforeReturning(t *testing.T) {
 	set := newRefreshingKeySet(t.Context(), &AuthorizationEnvironment{HTTPClient: server.Client()}, server.URL, time.Hour, []string{"ES256"})
 	done := make(chan error, 1)
 	go func() {
-		_, err := set.keysFromRemote(t.Context())
+		_, err := set.keysFromRemote(t.Context(), false)
 		done <- err
 	}()
 	<-requested
@@ -88,7 +92,12 @@ func testJWK(t *testing.T) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jwk, err := jose.JSONWebKey{Key: key.Public(), KeyID: "kid", Algorithm: "ES256", Use: "sig"}.MarshalJSON()
+	return publicJWK(t, key, "kid")
+}
+
+func publicJWK(t *testing.T, key *ecdsa.PrivateKey, id string) map[string]any {
+	t.Helper()
+	jwk, err := jose.JSONWebKey{Key: key.Public(), KeyID: id, Algorithm: "ES256", Use: "sig"}.MarshalJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,4 +107,116 @@ func testJWK(t *testing.T) map[string]any {
 	}
 	encoded["x5t"] = strings.Repeat("ab", 20)
 	return encoded
+}
+
+// A cancelled preload must not wait for another caller's OpenID request.
+func TestCancelVerifierPreload(t *testing.T) {
+	issuer, _ := url.Parse("https://issuer.invalid")
+	start, release := make(chan struct{}), make(chan struct{})
+	env := &AuthorizationEnvironment{Issuer: issuer, HTTPClient: &http.Client{Transport: discoveryTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/keys" {
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody, Request: r}, nil
+		}
+		close(start)
+		<-release
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"jwks_uri":"https://issuer.invalid/keys"}`)), Request: r}, nil
+	})}}
+	first := make(chan error, 1)
+	go func() { _, err := env.VerifierContext(t.Context()); first <- err }()
+	<-start
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	second := make(chan error, 1)
+	go func() { second <- env.PreloadVerifier(ctx) }()
+
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("cancelled preload: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("preload still waiting for configuration")
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A key rotation between preload and first login must still allow an on-demand refresh.
+func TestVerifierRotationAfterPreload(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, next := testJWK(t), publicJWK(t, key, "next")
+	sign := func(id string) string {
+		t.Helper()
+		signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, new(jose.SignerOptions).WithHeader("kid", id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := signer.Sign([]byte("payload"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := signed.CompactSerialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	current, unknown := sign("next"), sign("unknown")
+	for _, timing := range []string{"during", "after"} {
+		t.Run(timing, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				issuer, _ := url.Parse("https://issuer.invalid")
+				started, release := make(chan struct{}), make(chan struct{})
+				var requests atomic.Int32
+				client := &http.Client{Transport: discoveryTransport(func(r *http.Request) (*http.Response, error) {
+					body := `{"jwks_uri":"https://issuer.invalid/keys","id_token_signing_alg_values_supported":["ES256"]}`
+					if r.URL.Path == "/keys" {
+						key := next
+						if requests.Add(1) == 1 {
+							close(started)
+							<-release
+							key = old
+						}
+						data, err := json.Marshal(map[string]any{"keys": []any{key}})
+						if err != nil {
+							return nil, err
+						}
+						body = string(data)
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})}
+				env := &AuthorizationEnvironment{Issuer: issuer, HTTPClient: client}
+				warmed := make(chan error, 1)
+				go func() { warmed <- env.PreloadVerifier(t.Context()) }()
+				<-started
+				if timing == "after" {
+					close(release)
+					synctest.Wait()
+				}
+				verified := make(chan error, 1)
+				go func() { _, err := env.keySet.VerifySignature(t.Context(), current); verified <- err }()
+				if timing == "during" {
+					synctest.Wait()
+					close(release)
+				}
+				if err := <-warmed; err != nil {
+					t.Fatal(err)
+				}
+				if err := <-verified; err != nil {
+					t.Fatal(err)
+				}
+				if _, err := env.keySet.VerifySignature(t.Context(), unknown); err == nil {
+					t.Fatal("accepted an unknown key ID")
+				}
+				if requests.Load() != 2 {
+					t.Fatalf("key fetches = %d, want preload and one refresh", requests.Load())
+				}
+			})
+		})
+	}
 }
