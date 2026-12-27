@@ -220,3 +220,32 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 		})
 	}
 }
+
+// A stopped warm-up must release the next caller to retry configuration.
+func TestVerifierRetryAfterCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		issuer, _ := url.Parse("https://issuer.invalid")
+		var attempts atomic.Int32
+		client := &http.Client{Transport: discoveryTransport(func(r *http.Request) (*http.Response, error) {
+			if attempts.Add(1) == 1 {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			return &http.Response{StatusCode: http.StatusOK, Request: r, Body: io.NopCloser(strings.NewReader(`{"jwks_uri":"https://issuer.invalid/keys"}`))}, nil
+		})}
+		env := &AuthorizationEnvironment{Issuer: issuer, HTTPClient: client}
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := make(chan error, 1)
+		go func() { stopped <- env.PreloadVerifier(ctx) }()
+		synctest.Wait()
+		cancel()
+		if err := <-stopped; !errors.Is(err, context.Canceled) {
+			t.Fatalf("preload: %v", err)
+		}
+		retry, stop := context.WithTimeout(t.Context(), 15*time.Second)
+		defer stop()
+		if _, err := env.VerifierContext(retry); err != nil {
+			t.Errorf("next caller could not retry: %v", err)
+		}
+	})
+}

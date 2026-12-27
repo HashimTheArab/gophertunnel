@@ -111,6 +111,10 @@ func (r *refreshingKeySet) keysFromCache() (keys []jose.JSONWebKey, lastFetch ti
 // keysFromRemote refreshes keys from the JWKS endpoint, sharing one refresh between concurrent callers.
 func (r *refreshingKeySet) keysFromRemote(ctx context.Context, preload bool) ([]jose.JSONWebKey, error) {
 	ch := r.refresh.DoChan("", func() (any, error) {
+		// A previous flight may have refreshed the cache since this caller checked it.
+		if keys, lastFetch := r.keysFromCache(); len(keys) != 0 && (preload || time.Since(lastFetch) < r.refreshInterval) {
+			return keys, nil
+		}
 		keys, err := r.updateKeys()
 		if err == nil {
 			r.mu.Lock()
