@@ -181,6 +181,9 @@ func (r *refreshingKeySet) updateKeys() ([]jose.JSONWebKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode key set: %w", err)
 	}
+	if len(keyset.Keys) == 0 {
+		return nil, errors.New("empty signing key set")
+	}
 	return keyset.Keys, nil
 }
 

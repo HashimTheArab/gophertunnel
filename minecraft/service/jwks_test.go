@@ -172,8 +172,8 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 	}
 	unknown := sign("unknown")
 	for _, tc := range []struct {
-		name, id               string
-		during, moved, retired bool
+		name, id                      string
+		during, moved, retired, empty bool
 	}{
 		{name: "during", id: "next", during: true},
 		{name: "after", id: "next"},
@@ -181,6 +181,7 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 		{name: "reused key ID", id: "kid"},
 		{name: "retired key URL", id: "next", moved: true},
 		{name: "retired before preload", id: "next", moved: true, retired: true},
+		{name: "empty during preload", id: "next", moved: true, empty: true, during: true},
 		{name: "retired during preload", id: "next", moved: true, retired: true, during: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,6 +204,9 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 						if requests.Add(1) == 1 {
 							close(started)
 							<-release
+							if tc.empty {
+								return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"keys":[]}`)), Request: r}, nil
+							}
 							if tc.retired {
 								return &http.Response{StatusCode: http.StatusGone, Body: http.NoBody, Request: r}, nil
 							}
@@ -230,11 +234,11 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 					synctest.Wait()
 					close(release)
 				}
-				if err := <-warmed; (err != nil) != tc.retired {
-					t.Fatalf("preload error = %v, retired = %t", err, tc.retired)
-				}
 				if err := <-verified; err != nil {
 					t.Fatal(err)
+				}
+				if err := <-warmed; (err != nil) != (tc.retired || tc.empty) {
+					t.Fatalf("unexpected preload result: %v", err)
 				}
 				if _, err := env.keySet.VerifySignature(t.Context(), unknown); err == nil {
 					t.Fatal("accepted an unknown key ID")
