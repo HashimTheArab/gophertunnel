@@ -239,9 +239,6 @@ func (e *AuthorizationEnvironment) PreloadVerifier(ctx context.Context) error {
 	e.verifierMu.Lock()
 	keySet := e.keySet
 	e.verifierMu.Unlock()
-	if keys, _ := keySet.keysFromCache(); len(keys) != 0 {
-		return nil
-	}
 	if _, err := keySet.keysFromRemote(ctx, true); err != nil {
 		return fmt.Errorf("fetch jwks: %w", err)
 	}

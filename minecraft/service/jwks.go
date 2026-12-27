@@ -34,7 +34,8 @@ type refreshingKeySet struct {
 	mu sync.RWMutex
 
 	// refresh shares one key refresh between concurrent callers.
-	refresh singleflight.Group
+	refresh   singleflight.Group
+	preloaded bool // accessed only inside the flight
 
 	cachedKeys []jose.JSONWebKey
 	lastFetch  time.Time
@@ -80,7 +81,12 @@ func (r *refreshingKeySet) VerifySignature(ctx context.Context, jwt string) ([]b
 	keys, lastFetch := r.keysFromCache()
 	if len(keys) == 0 {
 		// A login can share a warm-up that started before the issuer rotated its keys.
-		if _, err := r.keysFromRemote(ctx, false); err != nil {
+		warmup, err := r.keysFromRemote(ctx, false)
+		if warmup && err != nil && ctx.Err() == nil {
+			// A failed speculative request cannot replace the login's own attempt.
+			_, err = r.keysFromRemote(ctx, false)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("minecraft/service: fetch jwks: %w", err)
 		}
 		keys, lastFetch = r.keysFromCache()
@@ -91,10 +97,10 @@ func (r *refreshingKeySet) VerifySignature(ctx context.Context, jwt string) ([]b
 	// A speculative cache miss may be a rotation even when the issuer reuses or omits the key ID.
 	unknown := keyID != "" && !r.knowsKeyID(keys, keyID)
 	if len(keys) != 0 && (lastFetch.IsZero() || unknown && time.Since(lastFetch) >= r.refreshInterval) {
-		keys, err := r.keysFromRemote(ctx, false)
-		if err != nil {
+		if _, err := r.keysFromRemote(ctx, false); err != nil {
 			return nil, fmt.Errorf("minecraft/service: fetch jwks: %w", err)
 		}
+		keys, _ = r.keysFromCache()
 		if payload, ok := r.tryVerify(jws, keys, keyID); ok {
 			return payload, nil
 		}
@@ -110,43 +116,44 @@ func (r *refreshingKeySet) keysFromCache() (keys []jose.JSONWebKey, lastFetch ti
 	return r.cachedKeys, r.lastFetch
 }
 
-// keysFromRemote refreshes keys from the JWKS endpoint, sharing one refresh between concurrent callers.
-func (r *refreshingKeySet) keysFromRemote(ctx context.Context, preload bool) ([]jose.JSONWebKey, error) {
+// keysFromRemote reports whether the shared request was a speculative preload.
+func (r *refreshingKeySet) keysFromRemote(ctx context.Context, preload bool) (bool, error) {
+	// Register under the cache lock so a second preload cannot start after publication.
+	r.mu.RLock()
+	if len(r.cachedKeys) != 0 && (preload || time.Since(r.lastFetch) < r.refreshInterval) {
+		r.mu.RUnlock()
+		return false, nil
+	}
 	ch := r.refresh.DoChan("", func() (any, error) {
-		// A previous flight may have refreshed the cache since this caller checked it.
-		keys, lastFetch := r.keysFromCache()
-		if len(keys) != 0 && (preload || time.Since(lastFetch) < r.refreshInterval) {
-			return keys, nil
-		}
-		// The issuer can move its key endpoint between preloading and the first login.
-		if !preload && len(keys) != 0 && lastFetch.IsZero() {
+		// The issuer can move its key endpoint even before warm-up finishes.
+		if r.preloaded {
 			if config, err := r.env.configuration(r.ctx); err == nil {
 				r.jwksURL = config.JWKSURL
 			}
 		}
+		r.preloaded = r.preloaded || preload
 		keys, err := r.updateKeys()
-		if err == nil {
-			r.mu.Lock()
-			r.cachedKeys = keys
-			// A warm-up must leave one refresh available if the issuer rotates keys before login.
-			if preload {
-				// A caller that can see these keys must not join the fetch that published them.
-				r.refresh.Forget("")
-			} else {
-				r.lastFetch = time.Now()
-			}
-			r.mu.Unlock()
+		if err != nil {
+			return preload, err
 		}
-		return keys, err
+		r.mu.Lock()
+		r.cachedKeys = keys
+		r.preloaded = preload
+		if preload {
+			// A caller that sees these keys must not join the fetch that published them.
+			r.refresh.Forget("")
+		} else {
+			r.lastFetch = time.Now()
+		}
+		r.mu.Unlock()
+		return preload, nil
 	})
+	r.mu.RUnlock()
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return false, ctx.Err()
 	case res := <-ch:
-		if res.Err != nil {
-			return nil, res.Err
-		}
-		return res.Val.([]jose.JSONWebKey), nil
+		return res.Val.(bool), res.Err
 	}
 }
 

@@ -172,14 +172,16 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 	}
 	unknown := sign("unknown")
 	for _, tc := range []struct {
-		name, id      string
-		during, moved bool
+		name, id               string
+		during, moved, retired bool
 	}{
 		{name: "during", id: "next", during: true},
 		{name: "after", id: "next"},
 		{name: "no key ID"},
 		{name: "reused key ID", id: "kid"},
 		{name: "retired key URL", id: "next", moved: true},
+		{name: "retired before preload", id: "next", moved: true, retired: true},
+		{name: "retired during preload", id: "next", moved: true, retired: true, during: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current := sign(tc.id)
@@ -201,6 +203,9 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 						if requests.Add(1) == 1 {
 							close(started)
 							<-release
+							if tc.retired {
+								return &http.Response{StatusCode: http.StatusGone, Body: http.NoBody, Request: r}, nil
+							}
 							key = old
 						}
 						data, err := json.Marshal(map[string]any{"keys": []any{key}})
@@ -225,8 +230,8 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 					synctest.Wait()
 					close(release)
 				}
-				if err := <-warmed; err != nil {
-					t.Fatal(err)
+				if err := <-warmed; (err != nil) != tc.retired {
+					t.Fatalf("preload error = %v, retired = %t", err, tc.retired)
 				}
 				if err := <-verified; err != nil {
 					t.Fatal(err)
