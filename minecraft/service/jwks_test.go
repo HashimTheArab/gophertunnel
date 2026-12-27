@@ -172,13 +172,14 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 	}
 	unknown := sign("unknown")
 	for _, tc := range []struct {
-		name, id string
-		during   bool
+		name, id      string
+		during, moved bool
 	}{
-		{"during", "next", true},
-		{"after", "next", false},
-		{"no key ID", "", false},
-		{"reused key ID", "kid", false},
+		{name: "during", id: "next", during: true},
+		{name: "after", id: "next"},
+		{name: "no key ID"},
+		{name: "reused key ID", id: "kid"},
+		{name: "retired key URL", id: "next", moved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current := sign(tc.id)
@@ -189,7 +190,13 @@ func TestVerifierRotationAfterPreload(t *testing.T) {
 				var requests atomic.Int32
 				client := &http.Client{Transport: discoveryTransport(func(r *http.Request) (*http.Response, error) {
 					body := `{"jwks_uri":"https://issuer.invalid/keys","id_token_signing_alg_values_supported":["ES256"]}`
-					if r.URL.Path == "/keys" {
+					if tc.moved && requests.Load() > 0 {
+						body = strings.Replace(body, "/keys", "/new", 1)
+						if r.URL.Path == "/keys" {
+							return &http.Response{StatusCode: http.StatusGone, Body: http.NoBody, Request: r}, nil
+						}
+					}
+					if r.URL.Path == "/keys" || r.URL.Path == "/new" {
 						key := next
 						if requests.Add(1) == 1 {
 							close(started)

@@ -114,15 +114,25 @@ func (r *refreshingKeySet) keysFromCache() (keys []jose.JSONWebKey, lastFetch ti
 func (r *refreshingKeySet) keysFromRemote(ctx context.Context, preload bool) ([]jose.JSONWebKey, error) {
 	ch := r.refresh.DoChan("", func() (any, error) {
 		// A previous flight may have refreshed the cache since this caller checked it.
-		if keys, lastFetch := r.keysFromCache(); len(keys) != 0 && (preload || time.Since(lastFetch) < r.refreshInterval) {
+		keys, lastFetch := r.keysFromCache()
+		if len(keys) != 0 && (preload || time.Since(lastFetch) < r.refreshInterval) {
 			return keys, nil
+		}
+		// The issuer can move its key endpoint between preloading and the first login.
+		if !preload && len(keys) != 0 && lastFetch.IsZero() {
+			if config, err := r.env.configuration(r.ctx); err == nil {
+				r.jwksURL = config.JWKSURL
+			}
 		}
 		keys, err := r.updateKeys()
 		if err == nil {
 			r.mu.Lock()
 			r.cachedKeys = keys
 			// A warm-up must leave one refresh available if the issuer rotates keys before login.
-			if !preload {
+			if preload {
+				// A caller that can see these keys must not join the fetch that published them.
+				r.refresh.Forget("")
+			} else {
 				r.lastFetch = time.Now()
 			}
 			r.mu.Unlock()
