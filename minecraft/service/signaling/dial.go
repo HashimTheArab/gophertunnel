@@ -116,14 +116,9 @@ func (d Dialer) DialContext(ctx context.Context, src service.TokenSource) (*Conn
 	}
 	conn.ctx, conn.cancel = context.WithCancelCause(context.Background())
 	conn.client = jrpc2.NewClient(&websocketChannel{c}, &jrpc2.ClientOptions{
-		Logger: func(text string) {
-			d.Log.Debug(text, slog.String("src", "jrpc2"))
-		},
+		// Logger is left unset because jrpc2 formats whole messages, including their params.
 		OnNotify: func(request *jrpc2.Request) {
-			d.Log.Warn("notification received", slog.Group("request",
-				slog.String("id", request.ID()),
-				slog.String("params", request.ParamString()),
-			))
+			d.Log.Debug("ignoring unknown server notification", slog.String("method", request.Method()))
 		},
 		OnStop: func(_ *jrpc2.Client, err error) {
 			if err == nil {
@@ -134,7 +129,7 @@ func (d Dialer) DialContext(ctx context.Context, src service.TokenSource) (*Conn
 		OnCallback: func(ctx context.Context, request *jrpc2.Request) (v any, err error) {
 			defer func() {
 				if err2 := recover(); err2 != nil {
-					d.Log.Error("callback handler panicked", slog.Any("error", err2))
+					d.Log.Error("callback handler panicked", slog.String("method", request.Method()), slog.Any("error", err2))
 					v, err = nil, nil
 				}
 			}()
@@ -146,7 +141,6 @@ func (d Dialer) DialContext(ctx context.Context, src service.TokenSource) (*Conn
 					slog.GroupAttrs("request",
 						slog.String("id", request.ID()),
 						slog.String("method", request.Method()),
-						slog.String("params", request.ParamString()),
 					),
 					slog.Any("error", err),
 				)

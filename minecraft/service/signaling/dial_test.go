@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,5 +136,100 @@ func TestDialContextRequestsCredentialsOnConnect(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no TURN request after connecting")
+	}
+}
+
+// Server messages can carry identifiers and secrets, so logs name only the method and the cause.
+func TestServerMessageContentsAreNotLogged(t *testing.T) {
+	const secret = "sensitive"
+	inner := func(message string) string {
+		return `{"jsonrpc":"2.0","id":903,"method":"` + MethodSignalingReceiveMessage + `","params":{"From":"` + uuid.NewString() +
+			`","Id":"` + uuid.NewString() + `","Message":` + strconv.Quote(message) + `}}`
+	}
+	frames := []string{
+		`{"jsonrpc":"2.0","method":"Test_Notification_v1_0","params":{"key":"` + secret + `"}}`,
+		`{"jsonrpc":"2.0","id":901,"method":"Test_Invite_v1_0","params":{"key":"` + secret + `"}}`,
+		`{"jsonrpc":"2.0","id":902,"method":"` + MethodSignalingReceiveMessage + `","params":{"From":"` + secret + `"}}`,
+		inner(`{"jsonrpc":"2.0","method":"` + secret + `"}`),
+		// A UUID decode error quotes the first nine characters of a value this long.
+		inner(`{"jsonrpc":"2.0","method":"` + MethodSignalingDeliveryNotification + `","params":{"messageId":"` +
+			secret + strings.Repeat("0", 36) + `"}}`),
+	}
+	replies := make(chan string, len(frames))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("accept websocket: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		for _, frame := range frames {
+			if err := conn.Write(context.Background(), websocket.MessageText, []byte(frame)); err != nil {
+				t.Errorf("write frame: %v", err)
+				return
+			}
+		}
+		for {
+			_, frame, err := conn.Read(context.Background())
+			if err != nil {
+				return
+			}
+			if !strings.Contains(string(frame), `"method"`) {
+				replies <- string(frame)
+			}
+		}
+	}))
+	defer server.Close()
+
+	serviceURI, err := url.Parse("ws" + strings.TrimPrefix(server.URL, "http"))
+	if err != nil {
+		t.Fatalf("parse service URL: %v", err)
+	}
+	var logs bytes.Buffer
+	conn, err := (Dialer{
+		Environment: staticConfigurationProvider{configuration: &Configuration{
+			ServiceURI:    serviceURI,
+			PingFrequency: time.Hour,
+		}},
+		Log: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}).DialContext(context.Background(), staticTokenSource{token: &service.Token{
+		AuthorizationHeader: "test-token",
+		Claims:              service.Claims{PlayerMessagingID: uuid.New()},
+	}})
+	if err != nil {
+		t.Fatalf("dial signaling service: %v", err)
+	}
+	for range len(frames) - 1 {
+		select {
+		case reply := <-replies:
+			if !strings.Contains(reply, `"result":null`) {
+				t.Errorf("reply = %s, want a null result", reply)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no reply to a server message")
+		}
+	}
+	// Close waits for the client's goroutines, so nothing writes to logs afterwards.
+	_ = conn.Close()
+
+	got := logs.String()
+	for _, leak := range []string{secret, "src=jrpc2"} {
+		if strings.Contains(got, leak) {
+			t.Errorf("logs contain %q:\n%s", leak, got)
+		}
+	}
+	for _, line := range []string{
+		`level=DEBUG msg="ignoring unknown server notification" method=Test_Notification_v1_0`,
+		`level=DEBUG msg="ignoring unknown server message" method=Test_Invite_v1_0`,
+		`request.method=` + MethodSignalingReceiveMessage + ` error="decode parameters: [-32602] invalid parameters"`,
+		`request.method=` + MethodSignalingReceiveMessage + ` error="unknown inner request method"`,
+		`request.method=` + MethodSignalingReceiveMessage + ` error="invalid delivery notification parameters"`,
+	} {
+		if !strings.Contains(got, line) {
+			t.Errorf("logs lack %q:\n%s", line, got)
+		}
+	}
+	if n := strings.Count(got, "level=ERROR"); n != 3 {
+		t.Errorf("%d errors logged, want 3:\n%s", n, got)
 	}
 }
