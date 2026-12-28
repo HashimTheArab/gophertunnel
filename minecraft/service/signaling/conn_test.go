@@ -511,3 +511,26 @@ func TestAwaitCredentialsStopsWaiting(t *testing.T) {
 		}
 	})
 }
+
+// Errors that reach the caller's logs must not carry values from the server.
+func TestErrorsOmitServerValues(t *testing.T) {
+	conn, _ := credentialsConn(t, func() (json.RawMessage, error) {
+		return json.RawMessage(`{"ExpirationInSeconds":99999999999999999999}`), nil
+	})
+	_, err := conn.AwaitCredentials(context.Background())
+	if err == nil || strings.Contains(err.Error(), "9999") || !strings.Contains(err.Error(), "cannot unmarshal number into") {
+		t.Errorf("AwaitCredentials() error = %v, want the kind of the value only", err)
+	}
+
+	requests, err := jrpc2.ParseRequests([]byte(`{"jsonrpc":"2.0","id":1,"method":"test","params":{"From":"` + "sensitive" + strings.Repeat("0", 36) + `"}}`))
+	if err != nil {
+		t.Fatalf("parse request: %v", err)
+	}
+	_, err = conn.handleMessage(context.Background(), requests[0].ToRequest())
+	if err == nil {
+		t.Fatal("handleMessage() error = nil")
+	}
+	if rpcErr, ok := errors.AsType[*jrpc2.Error](err); ok {
+		t.Errorf("handleMessage() error carries data %s", rpcErr.Data)
+	}
+}
