@@ -159,7 +159,7 @@ func (d Dialer) DialContext(ctx context.Context, src service.TokenSource) (*Conn
 // so only its type is given.
 func panicCause(v any) string {
 	if err, ok := v.(runtime.Error); ok {
-		return err.Error()
+		return fmt.Sprint(err)
 	}
 	return fmt.Sprintf("%T", v)
 }

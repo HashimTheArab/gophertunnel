@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -250,6 +251,7 @@ func TestPanicCause(t *testing.T) {
 	}()
 	for want, v := range map[string]any{
 		"assignment to entry in nil map": runtimeErr,
+		"<nil>":                          (*runtime.TypeAssertionError)(nil),
 		"string":                         "sensitive",
 		"*errors.errorString":            errors.New("sensitive"),
 	} {
