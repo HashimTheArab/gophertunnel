@@ -318,7 +318,8 @@ func (conn *Conn) handleCallback(ctx context.Context, request *jrpc2.Request) (a
 	case MethodSignalingReceiveError:
 		return nil, conn.handleReceiveError([]byte(request.ParamString()))
 	default:
-		return nil, fmt.Errorf("received message for unknown method: %q", request.Method())
+		conn.d.Log.Debug("ignoring unknown server message", slog.String("method", request.Method()))
+		return nil, nil
 	}
 }
 
@@ -422,11 +423,9 @@ func (conn *Conn) handleInnerMessage(ctx context.Context, envelope *envelope) er
 		var params struct {
 			MessageID uuid.UUID `json:"messageId"`
 		}
-		if err := json.Unmarshal(envelope.Message.Params, &params); err != nil {
-			return fmt.Errorf("decode request parameters: %w", err)
-		}
-		if params.MessageID == uuid.Nil {
-			return errors.New("invalid request parameters")
+		// The decode error is dropped because it can quote the malformed ID.
+		if err := json.Unmarshal(envelope.Message.Params, &params); err != nil || params.MessageID == uuid.Nil {
+			return errors.New("invalid delivery notification parameters")
 		}
 		if !conn.pending.Done(params.MessageID, nil) {
 			conn.d.Log.Debug("received delivery notification for unknown message", slog.String("message_id", params.MessageID.String()))
@@ -441,7 +440,7 @@ func (conn *Conn) handleInnerMessage(ctx context.Context, envelope *envelope) er
 			return fmt.Errorf("decode request parameters: %w", err)
 		}
 		signal := &nethernet.Signal{NetworkID: envelope.From.String()}
-		// Dropped without acknowledgement; an error here would log the raw payload.
+		// Dropped without acknowledgement.
 		if err := signal.UnmarshalText([]byte(params.Message)); err != nil {
 			conn.d.Log.Debug("incoming signal was not accepted",
 				slog.Uint64("connection_id", signal.ConnectionID), slog.String("reason", "undecodable"))
@@ -476,7 +475,7 @@ func (conn *Conn) handleInnerMessage(ctx context.Context, envelope *envelope) er
 				return nil
 			}
 		}
-		return fmt.Errorf("unknown inner request method: %q", envelope.Message.Method)
+		return errors.New("unknown inner request method")
 	}
 }
 

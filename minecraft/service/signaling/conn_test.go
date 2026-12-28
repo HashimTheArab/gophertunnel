@@ -260,8 +260,7 @@ type acceptingNotifier struct{}
 // NotifySignal accepts the signal.
 func (acceptingNotifier) NotifySignal(*nethernet.Signal) bool { return true }
 
-// Rejected or undecodable signals are dropped unacknowledged, without an error that would log
-// the raw payload.
+// Rejected or undecodable signals are dropped unacknowledged, without logging the raw payload.
 func TestConnHandleInnerMessageDoesNotAcknowledgeRejectedSignal(t *testing.T) {
 	for _, typ := range []string{nethernet.SignalTypeOffer, "remote-controlled-type"} {
 		t.Run(typ, func(t *testing.T) {
