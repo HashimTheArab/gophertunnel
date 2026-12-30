@@ -437,7 +437,7 @@ func (r *Reader) ItemInstance(i *ItemInstance) {
 	}
 
 	IntegerFunc(&x.BlockRuntimeID, r.Varuint32)
-	data := r.itemUserData(x.NetworkID == r.shieldID)
+	data := r.itemUserData(r.isShield(x.NetworkID))
 	x.NBTData, x.CanBePlacedOn, x.CanBreak, x.BlockingTick = data.nbtData, data.canBePlacedOn, data.canBreak, data.blockingTick
 }
 
@@ -448,7 +448,7 @@ func (r *Reader) Item(x *ItemStack) {
 	r.Uint16(&x.Count)
 	r.Varuint32(&x.MetadataValue)
 	r.Varint32(&x.BlockRuntimeID)
-	data := r.itemUserData(x.NetworkID == r.shieldID)
+	data := r.itemUserData(r.isShield(x.NetworkID))
 	x.NBTData, x.CanBePlacedOn, x.CanBreak, x.BlockingTick = data.nbtData, data.canBePlacedOn, data.canBreak, data.blockingTick
 }
 
@@ -474,6 +474,12 @@ func (r *Reader) StackRequestItem(x *StackRequestItem) {
 	IntegerFunc(&x.BlockRuntimeID, r.Varuint32)
 	data := r.itemUserData(x.Identifier == "minecraft:shield")
 	x.NBTData, x.CanBePlacedOn, x.CanBreak, x.BlockingTick = data.nbtData, data.canBePlacedOn, data.canBreak, data.blockingTick
+}
+
+// isShield reports whether id is the shield's runtime ID. Until the item registry sets the shield's ID it is
+// zero, which is also the ID of an empty slot, and servers may send user data for empty slots.
+func (r *Reader) isShield(id int32) bool {
+	return id != 0 && id == r.shieldID
 }
 
 func (r *Reader) itemUserData(shield bool) itemUserData {

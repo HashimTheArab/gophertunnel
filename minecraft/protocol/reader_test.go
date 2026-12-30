@@ -90,3 +90,60 @@ func recoverReaderError(f func()) (err error) {
 	f()
 	return nil
 }
+
+// TestReader_EmptySlotUserData covers servers that send user data for empty slots, which must not be read
+// as a shield's while the shield's runtime ID is still unknown and zero.
+func TestReader_EmptySlotUserData(t *testing.T) {
+	const shield = 355
+	noTick := make([]byte, 10)
+	tick := append(make([]byte, 10), 7, 0, 0, 0, 0, 0, 0, 0)
+	for _, test := range []struct {
+		name     string
+		id       int32
+		shieldID int32
+		userData []byte
+		tick     int64
+	}{
+		{name: "empty slot, shield unknown", userData: noTick},
+		{name: "empty slot, shield known", shieldID: shield, userData: noTick},
+		{name: "shield", id: shield, shieldID: shield, userData: tick, tick: 7},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var stack, instance bytes.Buffer
+			var count uint16
+			var metadata, blockID uint32
+			var blockRuntimeID int32
+			var hasNetID bool
+			w := NewWriter(&stack, 0)
+			w.Varint32(&test.id)
+			w.Uint16(&count)
+			w.Varuint32(&metadata)
+			w.Varint32(&blockRuntimeID)
+			w.ByteSlice(&test.userData)
+
+			shortID := int16(test.id)
+			w = NewWriter(&instance, 0)
+			w.Int16(&shortID)
+			w.Uint16(&count)
+			w.Varuint32(&metadata)
+			w.Bool(&hasNetID)
+			w.Varuint32(&blockID)
+			w.ByteSlice(&test.userData)
+
+			var item ItemStack
+			if err := recoverReaderError(func() { NewReader(&stack, test.shieldID, true).Item(&item) }); err != nil {
+				t.Fatalf("Item: %v", err)
+			}
+			var inst ItemInstance
+			if err := recoverReaderError(func() { NewReader(&instance, test.shieldID, true).ItemInstance(&inst) }); err != nil {
+				t.Fatalf("ItemInstance: %v", err)
+			}
+			if stack.Len() != 0 || instance.Len() != 0 {
+				t.Fatalf("unread bytes: Item %d, ItemInstance %d", stack.Len(), instance.Len())
+			}
+			if item.BlockingTick != test.tick || inst.Stack.BlockingTick != test.tick {
+				t.Fatalf("blocking tick: Item %d, ItemInstance %d, want %d", item.BlockingTick, inst.Stack.BlockingTick, test.tick)
+			}
+		})
+	}
+}
