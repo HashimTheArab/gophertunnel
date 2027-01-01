@@ -430,10 +430,6 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 		setAndroidData(&conn.clientData)
 
 		request = login.EncodeToken(conn.clientData, key, token)
-		identityData, _, _, _ := login.Parse(request, verifier) // TODO: check error or see if its fine to ignore
-		// If we got the identity data from Minecraft auth, we need to make sure we set it in the Conn too, as
-		// we are not aware of the identity data ourselves yet.
-		conn.identityData = identityData
 	}
 
 	readyForLogin, connected := make(chan struct{}, 1), make(chan struct{}, 1)

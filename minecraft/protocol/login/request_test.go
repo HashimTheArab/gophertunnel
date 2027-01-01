@@ -3,16 +3,19 @@ package login
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	cryptorand "crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
@@ -205,6 +208,76 @@ func TestParseTokenIdentityData(t *testing.T) {
 	}
 	if identityData.Identity == "" {
 		t.Fatalf("expected derived identity from XUID")
+	}
+}
+
+func TestParseTokenIdentityDataVerified(t *testing.T) {
+	key := testKey(t)
+	other := testKey(t)
+	const issuer = "https://issuer.example"
+	const audience = "multiplayer"
+	verifier := oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}, &oidc.Config{ClientID: audience, SupportedSigningAlgs: []string{"ES384"}})
+
+	for _, tt := range []struct {
+		name             string
+		signer           *ecdsa.PrivateKey
+		issuer, audience string
+		issued, expires  time.Duration
+		wantErr          bool
+	}{
+		{"issued now", key, issuer, audience, 0, 13 * time.Hour, false},
+		{"device clock 12 hours slow", key, issuer, audience, 12 * time.Hour, 24 * time.Hour, false},
+		{"expired", key, issuer, audience, -2 * time.Hour, -time.Hour, true},
+		{"signed by another key", other, issuer, audience, 0, time.Hour, true},
+		{"another issuer", key, "https://other.example", audience, 0, time.Hour, true},
+		{"another audience", key, issuer, "other", 0, time.Hour, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			token := testMultiplayerToken(t, tt.signer, tokenClaims{
+				Claims: jwt.Claims{
+					Issuer:   tt.issuer,
+					Audience: jwt.Audience{tt.audience},
+					IssuedAt: jwt.NewNumericDate(time.Now().Add(tt.issued)),
+					Expiry:   jwt.NewNumericDate(time.Now().Add(tt.expires)),
+				},
+				ClientPublicKey: MarshalPublicKey(&key.PublicKey),
+				XUID:            "2533274790395900",
+				DisplayName:     "Steve",
+				PlayFabID:       "playfab-master-id",
+				PlayFabTitleID:  "20CA2",
+			})
+			identityData, err := ParseTokenIdentityData(context.Background(), token, verifier)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, want error %t", err, tt.wantErr)
+			}
+			if !tt.wantErr && identityData.DisplayName != "Steve" {
+				t.Fatalf("expected display name from token, got %q", identityData.DisplayName)
+			}
+		})
+	}
+}
+
+func TestParseRejectsClientTokenIssuedInTheFuture(t *testing.T) {
+	key := testKey(t)
+	const issuer = "https://issuer.example"
+	const audience = "multiplayer"
+	verifier := oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}, &oidc.Config{ClientID: audience, SupportedSigningAlgs: []string{"ES384"}})
+	token := testMultiplayerToken(t, key, tokenClaims{
+		Claims: jwt.Claims{
+			Issuer:   issuer,
+			Audience: jwt.Audience{audience},
+			IssuedAt: jwt.NewNumericDate(time.Now().Add(12 * time.Hour)),
+			Expiry:   jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
+		},
+		ClientPublicKey: MarshalPublicKey(&key.PublicKey),
+		XUID:            "2533274790395900",
+		DisplayName:     "Steve",
+		PlayFabID:       "playfab-master-id",
+		PlayFabTitleID:  "20CA2",
+	})
+	_, _, _, err := Parse(EncodeToken(ClientData{}, key, token), verifier)
+	if !errors.Is(err, jwt.ErrIssuedInTheFuture) {
+		t.Fatalf("Parse error = %v, want %v", err, jwt.ErrIssuedInTheFuture)
 	}
 }
 

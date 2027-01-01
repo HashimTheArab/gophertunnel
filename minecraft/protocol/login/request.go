@@ -283,8 +283,10 @@ func parseLoginRequest(requestData []byte) (*request, error) {
 	return &r.request, nil
 }
 
-// ParseTokenIdentityData parses IdentityData from a modern multiplayer token.
-// If verifier is non-nil, the token is verified before its claims are used.
+// ParseTokenIdentityData parses IdentityData from a modern multiplayer token the caller was issued.
+// If verifier is non-nil, the token is verified before its claims are used; if it is nil, neither the
+// signature nor any time in the token is checked. The issue time is not compared with the device
+// clock, which may be slow: the server the token is sent to validates it.
 func ParseTokenIdentityData(ctx context.Context, token string, verifier *oidc.IDTokenVerifier) (IdentityData, error) {
 	var claims tokenClaims
 	if verifier != nil {
@@ -303,9 +305,6 @@ func ParseTokenIdentityData(ctx context.Context, token string, verifier *oidc.ID
 		if err := tok.UnsafeClaimsWithoutVerification(&claims); err != nil {
 			return IdentityData{}, fmt.Errorf("parse unverified token claims: %w", err)
 		}
-	}
-	if err := claims.Validate(jwt.Expected{Time: time.Now()}); err != nil {
-		return IdentityData{}, fmt.Errorf("validate ID token: %w", err)
 	}
 	iData := claims.identityData()
 	if err := iData.Validate(); err != nil {
