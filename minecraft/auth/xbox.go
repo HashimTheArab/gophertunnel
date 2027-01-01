@@ -50,7 +50,9 @@ type XBLTokenCache struct {
 	session *sisu.Session
 	// sessionToken records the MSA token key used to create session via RequestXBLToken.
 	sessionToken string
-	// sessionMu guards session and sessionToken from concurrent read/write access.
+	// sessionSource is set only for sessions created by ContextSession.
+	sessionSource *recordingTokenSource
+	// sessionMu guards session, sessionToken and sessionSource from concurrent read/write access.
 	sessionMu sync.RWMutex
 }
 
@@ -81,7 +83,8 @@ func ContextSession(ctx context.Context, src oauth2.TokenSource) *sisu.Session {
 		cache.sessionMu.Lock()
 		defer cache.sessionMu.Unlock()
 		if cache.session == nil {
-			cache.session = cache.conf.New(src, &sisu.SessionConfig{
+			cache.sessionSource = &recordingTokenSource{src: src}
+			cache.session = cache.conf.New(cache.sessionSource, &sisu.SessionConfig{
 				DeviceTokenSource: cache.device,
 				HTTPClient:        httpClient,
 			})
@@ -293,12 +296,12 @@ func (conf Config) RequestXBLToken(ctx context.Context, liveToken *oauth2.Token,
 		}
 		tokenKey := liveTokenKey(liveToken)
 		cache.sessionMu.Lock()
-		if cache.session == nil || (cache.sessionToken != "" && tokenKey != "" && cache.sessionToken != tokenKey) {
+		if cache.session == nil || cache.differentToken(tokenKey) {
 			cache.session = conf.New(conf.TokenSource(context.WithoutCancel(ctx), liveToken), &sisu.SessionConfig{
 				DeviceTokenSource: cache.device,
 				HTTPClient:        httpClient,
 			})
-			cache.sessionToken = tokenKey
+			cache.sessionToken, cache.sessionSource = tokenKey, nil
 		}
 		s = cache.session
 		cache.sessionMu.Unlock()
@@ -314,6 +317,44 @@ func (conf Config) RequestXBLToken(ctx context.Context, liveToken *oauth2.Token,
 		return nil, err
 	}
 	return newXBLToken(token)
+}
+
+// differentToken reports whether the cached session must not serve tokenKey. Sessions supplied through
+// ReuseTokenCache have no known token and always match. The caller must hold sessionMu.
+func (cache *XBLTokenCache) differentToken(tokenKey string) bool {
+	if tokenKey == "" {
+		return false
+	}
+	if cache.sessionSource != nil {
+		// A source that has not produced a token yet cannot be tied to the caller's account.
+		return cache.sessionSource.lastKey() != tokenKey
+	}
+	return cache.sessionToken != "" && cache.sessionToken != tokenKey
+}
+
+// recordingTokenSource remembers the key of the last token src returned, without requesting one itself:
+// src may prompt for an interactive login.
+type recordingTokenSource struct {
+	src oauth2.TokenSource
+	mu  sync.Mutex
+	key string
+}
+
+func (r *recordingTokenSource) Token() (*oauth2.Token, error) {
+	t, err := r.src.Token()
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.key = liveTokenKey(t)
+	r.mu.Unlock()
+	return t, nil
+}
+
+func (r *recordingTokenSource) lastKey() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.key
 }
 
 func liveTokenKey(t *oauth2.Token) string {
