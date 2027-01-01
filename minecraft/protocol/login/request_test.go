@@ -3,6 +3,7 @@ package login
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	cryptorand "crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
@@ -205,6 +207,49 @@ func TestParseTokenIdentityData(t *testing.T) {
 	}
 	if identityData.Identity == "" {
 		t.Fatalf("expected derived identity from XUID")
+	}
+}
+
+func TestParseTokenIdentityDataVerified(t *testing.T) {
+	key := testKey(t)
+	other := testKey(t)
+	const issuer = "https://issuer.example"
+	const audience = "multiplayer"
+	verifier := oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}, &oidc.Config{ClientID: audience, SupportedSigningAlgs: []string{"ES384"}})
+
+	for _, tt := range []struct {
+		name            string
+		signer          *ecdsa.PrivateKey
+		issued, expires time.Duration
+		wantErr         bool
+	}{
+		{"issued now", key, 0, 13 * time.Hour, false},
+		{"device clock 12 hours slow", key, 12 * time.Hour, 24 * time.Hour, false},
+		{"expired", key, -2 * time.Hour, -time.Hour, true},
+		{"signed by another key", other, 0, time.Hour, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			token := testMultiplayerToken(t, tt.signer, tokenClaims{
+				Claims: jwt.Claims{
+					Issuer:   issuer,
+					Audience: jwt.Audience{audience},
+					IssuedAt: jwt.NewNumericDate(time.Now().Add(tt.issued)),
+					Expiry:   jwt.NewNumericDate(time.Now().Add(tt.expires)),
+				},
+				ClientPublicKey: MarshalPublicKey(&key.PublicKey),
+				XUID:            "2533274790395900",
+				DisplayName:     "Steve",
+				PlayFabID:       "playfab-master-id",
+				PlayFabTitleID:  "20CA2",
+			})
+			identityData, err := ParseTokenIdentityData(context.Background(), token, verifier)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, want error %t", err, tt.wantErr)
+			}
+			if !tt.wantErr && identityData.DisplayName != "Steve" {
+				t.Fatalf("expected display name from token, got %q", identityData.DisplayName)
+			}
+		})
 	}
 }
 
