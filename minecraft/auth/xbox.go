@@ -48,7 +48,9 @@ type XBLTokenCache struct {
 	device xasd.TokenSource
 	// session is the SISU session cached by the [XBLTokenCache].
 	session *sisu.Session
-	// sessionMu guards session from concurrent read/write access.
+	// sessionToken records the MSA token key used to create session via RequestXBLToken.
+	sessionToken string
+	// sessionMu guards session and sessionToken from concurrent read/write access.
 	sessionMu sync.RWMutex
 }
 
@@ -75,7 +77,7 @@ func (cache *XBLTokenCache) Device() xasd.TokenSource {
 // Callers can set their own session to the context by using [ReuseTokenCache].
 func ContextSession(ctx context.Context, src oauth2.TokenSource) *sisu.Session {
 	httpClient, _ := contextClient(ctx)
-	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok {
+	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok && cache != nil {
 		cache.sessionMu.Lock()
 		defer cache.sessionMu.Unlock()
 		if cache.session == nil {
@@ -83,6 +85,7 @@ func ContextSession(ctx context.Context, src oauth2.TokenSource) *sisu.Session {
 				DeviceTokenSource: cache.device,
 				HTTPClient:        httpClient,
 			})
+			cache.sessionToken = ""
 		}
 		return cache.session
 	}
@@ -271,7 +274,7 @@ var (
 // If an [XBLTokenCache] is present in ctx (via [WithXBLTokenCache]), its Config is used instead.
 func RequestXBLToken(ctx context.Context, liveToken *oauth2.Token, relyingParty string) (*XBLToken, error) {
 	var conf Config
-	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok {
+	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok && cache != nil {
 		conf = cache.conf
 	} else {
 		conf = AndroidConfig
@@ -284,16 +287,18 @@ func RequestXBLToken(ctx context.Context, liveToken *oauth2.Token, relyingParty 
 func (conf Config) RequestXBLToken(ctx context.Context, liveToken *oauth2.Token, relyingParty string) (*XBLToken, error) {
 	httpClient, _ := contextClient(ctx)
 	var s *sisu.Session
-	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok {
+	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok && cache != nil {
 		if cache.conf != conf {
 			return nil, errors.New("auth: Config.RequestXBLToken: config mismatch")
 		}
+		tokenKey := liveTokenKey(liveToken)
 		cache.sessionMu.Lock()
-		if cache.session == nil {
+		if cache.session == nil || (cache.sessionToken != "" && tokenKey != "" && cache.sessionToken != tokenKey) {
 			cache.session = conf.New(conf.TokenSource(context.WithoutCancel(ctx), liveToken), &sisu.SessionConfig{
 				DeviceTokenSource: cache.device,
 				HTTPClient:        httpClient,
 			})
+			cache.sessionToken = tokenKey
 		}
 		s = cache.session
 		cache.sessionMu.Unlock()
@@ -309,6 +314,19 @@ func (conf Config) RequestXBLToken(ctx context.Context, liveToken *oauth2.Token,
 		return nil, err
 	}
 	return newXBLToken(token)
+}
+
+func liveTokenKey(t *oauth2.Token) string {
+	if t == nil {
+		return ""
+	}
+	if t.RefreshToken != "" {
+		return "r:" + t.RefreshToken
+	}
+	if t.AccessToken != "" {
+		return "a:" + t.AccessToken
+	}
+	return ""
 }
 
 // newXBLToken wraps an XSTS token after validating the fields required for

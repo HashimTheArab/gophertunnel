@@ -26,6 +26,7 @@ import (
 type Client struct {
 	baseURL        string // Realms endpoint without a trailing slash
 	tokenSrc       oauth2.TokenSource
+	xblTokenMu     sync.Mutex
 	xblToken       *auth.XBLToken
 	httpClient     *http.Client
 	authHTTPClient *http.Client
@@ -357,14 +358,8 @@ func (r *Client) OptInToStoryTimeline(ctx context.Context, realmID int) error {
 
 // xboxToken returns the xbox token used for the api.
 func (r *Client) xboxToken(ctx context.Context) (*auth.XBLToken, error) {
-	if r.xblToken != nil && r.xblToken.Valid() {
-		return r.xblToken, nil
-	}
-	if r.tokenSrc == nil {
-		return nil, fmt.Errorf("token source is nil")
-	}
-	ctx = auth.WithContextClient(ctx, r.authHTTPClient)
 	if src, ok := r.tokenSrc.(XSTSSource); ok {
+		ctx = auth.WithContextClient(ctx, r.authHTTPClient)
 		token, err := src.XSTSToken(ctx, realmsRelyingParty)
 		if err != nil {
 			return nil, err
@@ -375,13 +370,27 @@ func (r *Client) xboxToken(ctx context.Context) (*auth.XBLToken, error) {
 		return &auth.XBLToken{AuthorizationToken: token}, nil
 	}
 
+	r.xblTokenMu.Lock()
+	defer r.xblTokenMu.Unlock()
+	if r.xblToken != nil && r.xblToken.Valid() {
+		return r.xblToken, nil
+	}
+	if r.tokenSrc == nil {
+		return nil, fmt.Errorf("token source is nil")
+	}
+	ctx = auth.WithContextClient(ctx, r.authHTTPClient)
+
 	t, err := r.tokenSrc.Token()
 	if err != nil {
 		return nil, err
 	}
 
-	r.xblToken, err = auth.RequestXBLToken(ctx, t, realmsRelyingParty)
-	return r.xblToken, err
+	tok, err := auth.RequestXBLToken(ctx, t, realmsRelyingParty)
+	if err != nil {
+		return nil, err
+	}
+	r.xblToken = tok
+	return tok, nil
 }
 
 func (r *Client) requestGet(ctx context.Context, path string) (body []byte, status int, err error) {

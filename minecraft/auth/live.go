@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -94,6 +95,19 @@ func (conf Config) RefreshTokenSourceWriter(t *oauth2.Token, w io.Writer) oauth2
 	}
 	return &tokenSource{w: w, conf: conf, t: src}
 }
+
+// RefreshTokenSourceContext returns a non-interactive oauth2.TokenSource that refreshes t
+// using the HTTP client carried on ctx, without falling back to device-code login on stdout.
+func (conf Config) RefreshTokenSourceContext(ctx context.Context, t *oauth2.Token) oauth2.TokenSource {
+	if t == nil {
+		return errorTokenSource{err: errors.New("minecraft/auth: nil token")}
+	}
+	return conf.TokenSource(ctx, t)
+}
+
+type errorTokenSource struct{ err error }
+
+func (e errorTokenSource) Token() (*oauth2.Token, error) { return nil, e.err }
 
 // RequestLiveToken does a login request for Microsoft Live Connect using device auth. A login URL will be
 // printed to the stdout with a user code which the user must use to submit.

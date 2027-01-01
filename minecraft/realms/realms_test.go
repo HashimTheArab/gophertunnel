@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -186,6 +187,28 @@ func (s *xstsTokenSource) XSTSToken(_ context.Context, relyingParty string) (*xs
 		NotAfter:      time.Now().Add(time.Hour),
 		DisplayClaims: xsts.DisplayClaims{UserInfo: []xsts.UserInfo{{UserInfo: xasu.UserInfo{UserHash: "hash"}}}},
 	}, nil
+}
+
+// Concurrent xboxToken calls must synchronize reads and writes to the cached XBLToken.
+func TestClientXboxTokenConcurrentAccessIsRaceFree(t *testing.T) {
+	valid := &auth.XBLToken{AuthorizationToken: &xsts.Token{
+		Token:         "cached",
+		NotAfter:      time.Now().Add(time.Hour),
+		DisplayClaims: xsts.DisplayClaims{UserInfo: []xsts.UserInfo{{UserInfo: xasu.UserInfo{UserHash: "uhs"}}}},
+	}}
+	c := &Client{xblToken: valid}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tok, err := c.xboxToken(context.Background())
+			if err != nil || tok != valid {
+				t.Errorf("xboxToken = %v, %v", tok, err)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // A token source that supplies XSTS tokens is used directly instead of a new SISU session.
