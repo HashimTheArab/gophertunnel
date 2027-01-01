@@ -94,8 +94,10 @@ func (t ClientTarget) Close() error {
 	return nil
 }
 
-// CloseLocal tears down local session state after a failed remote leave. Sessions without a CloseLocal
-// method, including [Session], are left open so that Close may still be retried.
+var _ interface{ CloseLocal() } = (*Session)(nil)
+
+// CloseLocal tears down local session state after a failed remote leave so abandoned sessions
+// stop receiving RTA notifications. Sessions without a CloseLocal method stay open for Close retries.
 func (t ClientTarget) CloseLocal() {
 	if t.lease == nil || t.lease.session == nil {
 		return

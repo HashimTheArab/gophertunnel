@@ -14,8 +14,6 @@ github.com/creachadair/mds v0.26.1 h1:CQG8f4cueHX/c20q5Sy/Ubk8Bvy+aRzVgbpxVieMBA
 github.com/creachadair/mds v0.26.1/go.mod h1:dMBTCSy3iS3dwh4Rb1zxeZz2d7K8+N24GCTsayWtQRI=
 github.com/df-mc/go-playfab/v2 v2.0.3 h1:7L46Zp1Ca17Mmw7Zd5m4kGDDr8XhzGbaEv9SN2GIYdk=
 github.com/df-mc/go-playfab/v2 v2.0.3/go.mod h1:CS3FV3tJlohvGQiX0IJiaYKOVNfy0p778B84oEVyxlw=
-github.com/df-mc/go-xsapi/v2 v2.0.4-0.20261012072832-90ce120e31cd h1:iS5VPtV1uZrMByC0npMMgTp3fHi/xPqTPOAurXCiF+Q=
-github.com/df-mc/go-xsapi/v2 v2.0.4-0.20261012072832-90ce120e31cd/go.mod h1:vuSdUfdc95nLo4xvY/mlxIKj5hjB86LhVMF2Q90H4Bs=
 github.com/df-mc/jsonc v1.0.5 h1:O7oh07kbS5AYY+l2Fji6l4h0iHcdjKbxCtK5VlZlLMU=
 github.com/df-mc/jsonc v1.0.5/go.mod h1:+Q++JuCE9IKiP8v7sWImdf/RjQX0nfXyfX6PdfTTmc4=
 github.com/go-gl/mathgl v1.1.0 h1:0lzZ+rntPX3/oGrDzYGdowSLC2ky8Osirvf5uAwfIEA=
@@ -28,6 +26,8 @@ github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
 github.com/hashimthearab/go-nethernet v0.0.0-20261214220222-1d6bd031943a h1:iczQMbMbs4g/TF8qh47iMLq5DZRsX9wieBCU95LMrds=
 github.com/hashimthearab/go-nethernet v0.0.0-20261214220222-1d6bd031943a/go.mod h1:jTUVJ+cchAtYrb3XRV+0jBRuWySHnfNQaYV+W0P97DE=
+github.com/hashimthearab/go-xsapi/v2 v2.0.0-20270101013843-3f24231d0112 h1:+bdycD02vsz3CAliM5gLiz3rG/94+wqQLk+tSR8Xqus=
+github.com/hashimthearab/go-xsapi/v2 v2.0.0-20270101013843-3f24231d0112/go.mod h1:vuSdUfdc95nLo4xvY/mlxIKj5hjB86LhVMF2Q90H4Bs=
 github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
 github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/lunar-bedrock/dtls/v4 v4.0.3-0.20261213183133-ba62b78c9d9f h1:+Odwfh0Bv1OT6h8ACz7hoe8Ez81doFMgwZPDEBe8y9k=
