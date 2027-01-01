@@ -72,10 +72,16 @@ func TestResourcePackDeliveryConfigNormalized(t *testing.T) {
 
 // TestResourcePackCacheRoundTrip downloads a pack from a URL with one connection and verifies that a second
 // connection sharing the same cache serves it without touching the network. This pins the store/load key
-// symmetry: a pack must be stored under the same key a later login looks it up with.
+// symmetry: a pack must be stored under the same key a later login looks it up with, including when the
+// server advertises a different size than the archive it sends, as Realms do.
 func TestResourcePackCacheRoundTrip(t *testing.T) {
 	t.Parallel()
+	for _, extra := range []uint64{0, 123} {
+		testResourcePackCacheRoundTrip(t, extra)
+	}
+}
 
+func testResourcePackCacheRoundTrip(t *testing.T, advertisedExtra uint64) {
 	packID := uuid.MustParse("550e8400-e29b-41d4-a716-446655440000")
 	archive := testResourcePackArchive(t, packID)
 	var requests int
@@ -89,7 +95,7 @@ func TestResourcePackCacheRoundTrip(t *testing.T) {
 	info := &packet.ResourcePacksInfo{TexturePacks: []protocol.TexturePackInfo{{
 		UUID:        packID,
 		Version:     "1.0.0",
-		Size:        uint64(len(archive)),
+		Size:        uint64(len(archive)) + advertisedExtra,
 		DownloadURL: server.URL,
 	}}}
 
