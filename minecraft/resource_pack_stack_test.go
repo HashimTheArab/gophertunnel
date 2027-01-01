@@ -2,6 +2,7 @@ package minecraft
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -391,5 +392,41 @@ func TestResourcePackQueueRequestMatchesNumericIdentity(t *testing.T) {
 		if err := queue.Request([]string{request}); (err == nil) != found {
 			t.Fatalf("request %q: err = %v, want found %t", request, err, found)
 		}
+	}
+}
+
+// A pack's selected subpack reaches the client in both the offer and the stack.
+func TestSelectedSubpackIsSentInOfferAndStack(t *testing.T) {
+	conn := testConn()
+	conn.ctx = context.Background()
+	conn.resourcePacks = []*resource.Pack{testResourcePack(t).WithSubPackName("low")}
+
+	if err := conn.handleClientToServerHandshake(); err != nil {
+		t.Fatalf("send offer: %v", err)
+	}
+	if err := conn.handleResourcePackClientResponse(&packet.ResourcePackClientResponse{Response: packet.PackResponseAllPacksDownloaded}); err != nil {
+		t.Fatalf("send stack: %v", err)
+	}
+
+	reader := testConn()
+	sent := map[uint32]string{}
+	for _, raw := range conn.bufferedSend {
+		data, err := parseData(raw, reader)
+		if err != nil {
+			t.Fatalf("parse packet: %v", err)
+		}
+		switch data.h.PacketID {
+		case packet.IDResourcePacksInfo:
+			var pk packet.ResourcePacksInfo
+			pk.Marshal(protocol.NewReader(data.payload, 0, false))
+			sent[pk.ID()] = pk.TexturePacks[0].SubPackName
+		case packet.IDResourcePackStack:
+			var pk packet.ResourcePackStack
+			pk.Marshal(protocol.NewReader(data.payload, 0, false))
+			sent[pk.ID()] = pk.TexturePacks[0].SubPackName
+		}
+	}
+	if want := map[uint32]string{packet.IDResourcePacksInfo: "low", packet.IDResourcePackStack: "low"}; !maps.Equal(sent, want) {
+		t.Fatalf("sent subpacks = %v, want %v", sent, want)
 	}
 }

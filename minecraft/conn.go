@@ -2166,6 +2166,7 @@ func (conn *Conn) handleClientToServerHandshake() error {
 				Version:     pack.Version(),
 				Size:        uint64(pack.Size()),
 				DownloadURL: pack.DownloadURL(),
+				SubPackName: pack.SubPackName(),
 			}
 			for _, entry := range resourcePackStackEntries {
 				if entry.pack != nil && pack.SameIdentity(entry.UUID(), entry.Version()) {
@@ -2503,7 +2504,7 @@ func (conn *Conn) handleResourcePackClientResponse(pk *packet.ResourcePackClient
 			pk = conn.resourcePackStack.packet()
 		} else {
 			for _, pack := range conn.resourcePacks {
-				pk.TexturePacks = append(pk.TexturePacks, protocol.StackResourcePack{UUID: pack.UUID().String(), Version: pack.Version()})
+				pk.TexturePacks = append(pk.TexturePacks, protocol.StackResourcePack{UUID: pack.UUID().String(), Version: pack.Version(), SubPackName: pack.SubPackName()})
 			}
 			if !conn.disableEducationPacks {
 				for _, exempted := range exemptedPacks {

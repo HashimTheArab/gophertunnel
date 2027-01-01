@@ -12,6 +12,7 @@ func TestPackCloneManifestIsolation(t *testing.T) {
 		"Manifest.Modules":          func(m *Manifest) { m.Modules[0].Type = "changed" },
 		"Manifest.Dependencies":     func(m *Manifest) { m.Dependencies[0].UUID = "changed" },
 		"Manifest.Capabilities":     func(m *Manifest) { m.Capabilities[0] = "changed" },
+		"Manifest.Subpacks":         func(m *Manifest) { m.Subpacks[0].Name = "changed" },
 		"Manifest.Metadata":         func(m *Manifest) { m.Metadata.License = "changed" },
 		"Manifest.Metadata.Authors": func(m *Manifest) { m.Metadata.Authors[0] = "changed" },
 	}
@@ -91,6 +92,7 @@ func testCloneManifest() *Manifest {
 		}},
 		Dependencies:  []Dependency{{UUID: "dependency", Version: Version{2, 0, 0}}},
 		Capabilities:  []Capability{"chemistry"},
+		Subpacks:      Subpacks{{FolderName: "low", Name: "Low"}},
 		Metadata:      &Metadata{Authors: []string{"author"}, License: "MIT", URL: "https://example.test"},
 		worldTemplate: true,
 	}

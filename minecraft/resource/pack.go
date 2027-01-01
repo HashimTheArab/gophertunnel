@@ -38,6 +38,8 @@ type Pack struct {
 	// contentKey is the key used to encrypt the files. The client uses this to decrypt the resource pack if encrypted.
 	// If nothing is encrypted, this field can be left as an empty string.
 	contentKey string
+	// subPackName is the folder name of the subpack the client is told to use. If empty, the client picks one.
+	subPackName string
 
 	// checksum is the SHA256 checksum of the full content of the file. It is sent to the client so that it
 	// can 'verify' the download.
@@ -342,6 +344,12 @@ func (pack *Pack) ContentKey() string {
 	return pack.contentKey
 }
 
+// SubPackName returns the folder name of the subpack selected using WithSubPackName. If empty, the client picks
+// a subpack itself.
+func (pack *Pack) SubPackName() string {
+	return pack.subPackName
+}
+
 // ReadAt reads len(b) bytes from the resource pack's archive data at offset off and copies it into b. The
 // amount of bytes read n is returned.
 func (pack *Pack) ReadAt(b []byte, off int64) (n int, err error) {
@@ -410,6 +418,13 @@ func (pack Pack) WithContentKey(key string) *Pack {
 	return &pack
 }
 
+// WithSubPackName creates a copy of the pack and selects the subpack with the folder name passed, as listed in
+// Manifest().Subpacks. The client picks a subpack itself if the name is empty or not in the pack.
+func (pack Pack) WithSubPackName(name string) *Pack {
+	pack.subPackName = name
+	return &pack
+}
+
 // WithDownloadURL creates a copy of the pack and sets the HTTP download URL
 // used in ResourcePacksInfo.
 func (pack Pack) WithDownloadURL(url string) *Pack {
@@ -424,6 +439,7 @@ func (pack Pack) Clone() *Pack {
 	manifest.Modules = append([]Module(nil), manifest.Modules...)
 	manifest.Dependencies = append([]Dependency(nil), manifest.Dependencies...)
 	manifest.Capabilities = append([]Capability(nil), manifest.Capabilities...)
+	manifest.Subpacks = append(Subpacks(nil), manifest.Subpacks...)
 	if manifest.Metadata != nil {
 		metadata := *manifest.Metadata
 		metadata.Authors = append([]string(nil), metadata.Authors...)
