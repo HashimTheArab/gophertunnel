@@ -284,8 +284,9 @@ func parseLoginRequest(requestData []byte) (*request, error) {
 }
 
 // ParseTokenIdentityData parses IdentityData from a modern multiplayer token the caller was issued.
-// If verifier is non-nil, the token is verified before its claims are used. The issue time is not
-// compared with the device clock, which may be slow: the server the token is sent to validates it.
+// If verifier is non-nil, the token is verified before its claims are used; if it is nil, neither the
+// signature nor any time in the token is checked. The issue time is not compared with the device
+// clock, which may be slow: the server the token is sent to validates it.
 func ParseTokenIdentityData(ctx context.Context, token string, verifier *oidc.IDTokenVerifier) (IdentityData, error) {
 	var claims tokenClaims
 	if verifier != nil {
