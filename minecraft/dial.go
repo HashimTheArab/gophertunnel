@@ -19,7 +19,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/df-mc/go-nethernet/endpoint"
 	"github.com/df-mc/go-playfab/v2"
 	"github.com/df-mc/go-xsapi/v2"
@@ -268,7 +267,6 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 	var (
 		token            string
 		identityProvider string
-		verifier         *oidc.IDTokenVerifier
 	)
 	if d.PlayFabClient != nil && d.TokenSource == nil && d.XBLClient == nil {
 		return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: errors.New("PlayFabClient requires XBLClient or TokenSource for authenticated login")}
@@ -278,11 +276,6 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 		e, err := authEnv(ctx)
 		if err != nil {
 			return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: fmt.Errorf("request authorization environment: %w", err)}
-		}
-		identityProvider = netherNetIdentityProvider(e.Issuer)
-		verifier, err = e.VerifierContext(ctx)
-		if err != nil {
-			return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: fmt.Errorf("create OIDC verifier: %w", err)}
 		}
 
 		m, ok := d.TokenSource.(MultiplayerTokenSource)
@@ -320,11 +313,20 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 		if err != nil {
 			return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: err}
 		}
-		identityData, err := login.ParseTokenIdentityData(ctx, token, verifier)
+		// The server verifies the token; checking it here against the Listener's issuer trust would fail a token
+		// source still minting from an issuer that trust has dropped.
+		identityData, err := login.ParseTokenIdentityData(ctx, token, nil)
 		if err != nil {
 			return nil, &net.OpError{Op: "dial", Net: "minecraft", Err: err}
 		}
 		d.IdentityData = identityData
+		// The NetherNet identity names the token's issuer, which may not be e's when a caller's token source
+		// is on an issuer discovery has moved on from.
+		issuer := e.Issuer
+		if u, err := url.Parse(tokenIssuer(token)); err == nil && u.Host != "" {
+			issuer = u
+		}
+		identityProvider = netherNetIdentityProvider(issuer)
 	}
 
 	// A network that picks its transport per address picks it now, so the login can name the server
@@ -430,10 +432,6 @@ func (d Dialer) DialContextNetwork(ctx context.Context, network Network, address
 		setAndroidData(&conn.clientData)
 
 		request = login.EncodeToken(conn.clientData, key, token)
-		identityData, _, _, _ := login.Parse(request, verifier) // TODO: check error or see if its fine to ignore
-		// If we got the identity data from Minecraft auth, we need to make sure we set it in the Conn too, as
-		// we are not aware of the identity data ourselves yet.
-		conn.identityData = identityData
 	}
 
 	readyForLogin, connected := make(chan struct{}, 1), make(chan struct{}, 1)

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
@@ -208,6 +209,27 @@ func TestParseTokenIdentityData(t *testing.T) {
 	}
 }
 
+// A token read without a verifier may be signed with any algorithm an issuer may use.
+func TestParseTokenIdentityDataReadsAllAlgorithms(t *testing.T) {
+	key := testKey(t)
+	claims, err := json.Marshal(tokenClaims{
+		Claims:          jwt.Claims{Expiry: jwt.NewNumericDate(time.Now().Add(time.Hour))},
+		ClientPublicKey: MarshalPublicKey(&key.PublicKey),
+		XUID:            "2533274790395900",
+		DisplayName:     "Steve",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := base64.RawURLEncoding.EncodeToString
+	for _, alg := range TokenAlgorithms {
+		token := enc([]byte(`{"alg":"`+string(alg)+`"}`)) + "." + enc(claims) + "." + enc([]byte("sig"))
+		if _, err := ParseTokenIdentityData(context.Background(), token, nil); err != nil {
+			t.Errorf("ParseTokenIdentityData(%s token): %v", alg, err)
+		}
+	}
+}
+
 func testKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P384(), cryptorand.Reader)
@@ -234,4 +256,12 @@ func readAuthJSON(t *testing.T, encoded []byte) string {
 		t.Fatalf("read auth JSON length: %v", err)
 	}
 	return string(buf.Next(int(chainLength)))
+}
+
+// A nil *oidc.IDTokenVerifier skips verification.
+func TestNilIDTokenVerifierSkipsVerification(t *testing.T) {
+	var v *oidc.IDTokenVerifier
+	if got := nilVerifier(v); got != nil {
+		t.Fatalf("nilVerifier(nil *oidc.IDTokenVerifier) = %v, want nil", got)
+	}
 }
