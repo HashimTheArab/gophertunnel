@@ -182,6 +182,31 @@ func TestClientTargetCloseLocalTearsDownAfterFailedLeave(t *testing.T) {
 	}
 }
 
+// CloseLocal must not disable Close retries when the session cannot be torn down locally.
+func TestClientTargetCloseLocalKeepsRetryWithoutLocalTeardown(t *testing.T) {
+	t.Parallel()
+
+	session := &testClientSession{
+		connection:  Connection{Type: ConnectionTypeSignalingOverJSONRPC, NetherNetID: "123", PlayerMessagingID: uuid.New()},
+		nonce:       "nonce",
+		closeErrors: []error{errors.New("offline")},
+	}
+	target, err := ClientTargetFromSession(session)
+	if err != nil {
+		t.Fatalf("ClientTargetFromSession: %v", err)
+	}
+	if err := target.Close(); err == nil {
+		t.Fatal("expected Close error")
+	}
+	target.CloseLocal()
+	if err := target.Close(); err != nil {
+		t.Fatalf("retry Close: %v", err)
+	}
+	if session.closeCount != 2 {
+		t.Fatalf("session Close calls = %d, want 2", session.closeCount)
+	}
+}
+
 func TestWaitReadyDistinguishesNonceDeadline(t *testing.T) {
 	expired, cancel := context.WithTimeout(t.Context(), 0)
 	defer cancel()
