@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -129,7 +130,7 @@ func (d Dialer) DialContext(ctx context.Context, src service.TokenSource) (*Conn
 		OnCallback: func(ctx context.Context, request *jrpc2.Request) (v any, err error) {
 			defer func() {
 				if err2 := recover(); err2 != nil {
-					d.Log.Error("callback handler panicked", slog.String("method", request.Method()), slog.Any("error", err2))
+					d.Log.Error("callback handler panicked", slog.String("method", request.Method()), slog.String("error", panicCause(err2)))
 					v, err = nil, nil
 				}
 			}()
@@ -152,6 +153,15 @@ func (d Dialer) DialContext(ctx context.Context, src service.TokenSource) (*Conn
 	go conn.ping(cfg.PingFrequency)
 	conn.refreshCredentials()
 	return conn, nil
+}
+
+// panicCause describes a recovered panic. A value other than a runtime error may hold message contents,
+// so only its type is given.
+func panicCause(v any) string {
+	if err, ok := v.(runtime.Error); ok {
+		return fmt.Sprint(err)
+	}
+	return fmt.Sprintf("%T", v)
 }
 
 // websocketChannel is an implementation of [channel.Channel] over [websocket.Conn].

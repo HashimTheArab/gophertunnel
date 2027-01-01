@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -142,20 +144,20 @@ func TestDialContextRequestsCredentialsOnConnect(t *testing.T) {
 // Server messages can carry identifiers and secrets, so logs name only the method and the cause.
 func TestServerMessageContentsAreNotLogged(t *testing.T) {
 	const secret = "sensitive"
-	inner := func(message string) string {
-		return `{"jsonrpc":"2.0","id":903,"method":"` + MethodSignalingReceiveMessage + `","params":{"From":"` + uuid.NewString() +
+	inner := func(id, message string) string {
+		return `{"jsonrpc":"2.0","id":` + id + `,"method":"` + MethodSignalingReceiveMessage + `","params":{"From":"` + uuid.NewString() +
 			`","Id":"` + uuid.NewString() + `","Message":` + strconv.Quote(message) + `}}`
 	}
 	frames := []string{
 		`{"jsonrpc":"2.0","method":"Test_Notification_v1_0","params":{"key":"` + secret + `"}}`,
 		`{"jsonrpc":"2.0","id":901,"method":"Test_Invite_v1_0","params":{"key":"` + secret + `"}}`,
 		`{"jsonrpc":"2.0","id":902,"method":"` + MethodSignalingReceiveMessage + `","params":{"From":"` + secret + `"}}`,
-		inner(`{"jsonrpc":"2.0","method":"` + secret + `"}`),
+		inner("903", `{"jsonrpc":"2.0","method":"`+secret+`"}`),
 		// A UUID decode error quotes the first nine characters of a value this long.
-		inner(`{"jsonrpc":"2.0","method":"` + MethodSignalingDeliveryNotification + `","params":{"messageId":"` +
-			secret + strings.Repeat("0", 36) + `"}}`),
+		inner("904", `{"jsonrpc":"2.0","method":"`+MethodSignalingDeliveryNotification+`","params":{"messageId":"`+
+			secret+strings.Repeat("0", 36)+`"}}`),
 	}
-	replies := make(chan string, len(frames))
+	replies := make(chan []byte, len(frames))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -175,7 +177,7 @@ func TestServerMessageContentsAreNotLogged(t *testing.T) {
 				return
 			}
 			if !strings.Contains(string(frame), `"method"`) {
-				replies <- string(frame)
+				replies <- frame
 			}
 		}
 	}))
@@ -199,12 +201,18 @@ func TestServerMessageContentsAreNotLogged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial signaling service: %v", err)
 	}
-	for range len(frames) - 1 {
+	pending := map[int]bool{901: true, 902: true, 903: true, 904: true}
+	for len(pending) > 0 {
 		select {
 		case reply := <-replies:
-			if !strings.Contains(reply, `"result":null`) {
-				t.Errorf("reply = %s, want a null result", reply)
+			var response struct {
+				ID     int             `json:"id"`
+				Result json.RawMessage `json:"result"`
 			}
+			if err := json.Unmarshal(reply, &response); err != nil || !pending[response.ID] || string(response.Result) != "null" {
+				t.Fatalf("reply = %s, want one null result for each of %v", reply, pending)
+			}
+			delete(pending, response.ID)
 		case <-time.After(5 * time.Second):
 			t.Fatal("no reply to a server message")
 		}
@@ -231,5 +239,24 @@ func TestServerMessageContentsAreNotLogged(t *testing.T) {
 	}
 	if n := strings.Count(got, "level=ERROR"); n != 3 {
 		t.Errorf("%d errors logged, want 3:\n%s", n, got)
+	}
+}
+
+func TestPanicCause(t *testing.T) {
+	var runtimeErr any
+	func() {
+		defer func() { runtimeErr = recover() }()
+		var m map[string]int
+		m["key"] = 1
+	}()
+	for want, v := range map[string]any{
+		"assignment to entry in nil map": runtimeErr,
+		"<nil>":                          (*runtime.TypeAssertionError)(nil),
+		"string":                         "sensitive",
+		"*errors.errorString":            errors.New("sensitive"),
+	} {
+		if got := panicCause(v); got != want {
+			t.Errorf("panicCause() = %q, want %q", got, want)
+		}
 	}
 }

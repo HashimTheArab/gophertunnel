@@ -219,6 +219,10 @@ func (conn *Conn) requestCredentials(request *credentialsRequest) {
 	if err == nil && credentials == nil {
 		err = errors.New("null result")
 	}
+	if typeErr, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+		// Value holds the kind of the JSON value, followed by the value itself if it is a number out of range.
+		typeErr.Value, _, _ = strings.Cut(typeErr.Value, " ")
+	}
 	now := time.Now()
 
 	// jrpc2 fails pending calls before its stop hook closes conn.ctx, so a stopped client means the
@@ -328,7 +332,8 @@ func (conn *Conn) handleCallback(ctx context.Context, request *jrpc2.Request) (a
 func (conn *Conn) handleMessage(ctx context.Context, request *jrpc2.Request) (v any, err error) {
 	var params envelopeParams
 	if err := request.UnmarshalParams(&params); err != nil {
-		return nil, fmt.Errorf("decode parameters: %w", err)
+		// Not wrapped: the data of a jrpc2 error can quote the parameters.
+		return nil, fmt.Errorf("decode parameters: %v", err)
 	}
 	for _, e := range params {
 		if e == nil {
