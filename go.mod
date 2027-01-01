@@ -59,3 +59,5 @@ replace github.com/pion/turn/v6 => github.com/lunar-bedrock/turn/v6 v6.0.0-20261
 replace github.com/pion/webrtc/v5 => github.com/lunar-bedrock/webrtc/v5 v5.0.0-20261213200412-3183ae15d5b9
 
 replace github.com/pion/sctp => github.com/lunar-bedrock/sctp v1.12.2-0.20261213055653-bf1bba54f4eb
+
+replace github.com/df-mc/go-xsapi/v2 => github.com/hashimthearab/go-xsapi/v2 v2.0.0-20270101031848-888b8677aaa9

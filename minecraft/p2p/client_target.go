@@ -94,6 +94,25 @@ func (t ClientTarget) Close() error {
 	return nil
 }
 
+var _ interface{ CloseLocal() } = (*Session)(nil)
+
+// CloseLocal tears down local session state after a failed remote leave so abandoned sessions
+// stop receiving RTA notifications. Sessions without a CloseLocal method stay open for Close retries.
+func (t ClientTarget) CloseLocal() {
+	if t.lease == nil || t.lease.session == nil {
+		return
+	}
+	t.lease.mu.Lock()
+	defer t.lease.mu.Unlock()
+	if t.lease.closed {
+		return
+	}
+	if localCloser, ok := t.lease.session.(interface{ CloseLocal() }); ok {
+		t.lease.closed = true
+		localCloser.CloseLocal()
+	}
+}
+
 // DialClientSignaling opens client-side JSON-RPC signaling, the only signaling vanilla clients join
 // NetherNet worlds and Realms through.
 func DialClientSignaling(ctx context.Context, src service.TokenSource, opts ClientSignalingOptions) (SignalingConn, error) {

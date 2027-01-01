@@ -38,9 +38,10 @@ type contextKey struct{}
 // tokenCacheContextKey is the context key used for holding an XBLTokenCache in [context.Context].
 var tokenCacheContextKey contextKey
 
-// XBLTokenCache caches device tokens for requesting Xbox Live tokens.
+// XBLTokenCache caches device tokens and one SISU session for a single Microsoft Account.
 // It may be created from [Config.NewTokenCache] and included to a
 // [context.Context] for re-using the device token in [RequestXBLToken].
+// Callers switching accounts should create a fresh XBLTokenCache.
 type XBLTokenCache struct {
 	// conf is the Config used to create this XBLTokenCache.
 	conf Config
@@ -75,7 +76,7 @@ func (cache *XBLTokenCache) Device() xasd.TokenSource {
 // Callers can set their own session to the context by using [ReuseTokenCache].
 func ContextSession(ctx context.Context, src oauth2.TokenSource) *sisu.Session {
 	httpClient, _ := contextClient(ctx)
-	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok {
+	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok && cache != nil {
 		cache.sessionMu.Lock()
 		defer cache.sessionMu.Unlock()
 		if cache.session == nil {
@@ -271,7 +272,7 @@ var (
 // If an [XBLTokenCache] is present in ctx (via [WithXBLTokenCache]), its Config is used instead.
 func RequestXBLToken(ctx context.Context, liveToken *oauth2.Token, relyingParty string) (*XBLToken, error) {
 	var conf Config
-	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok {
+	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok && cache != nil {
 		conf = cache.conf
 	} else {
 		conf = AndroidConfig
@@ -284,7 +285,7 @@ func RequestXBLToken(ctx context.Context, liveToken *oauth2.Token, relyingParty 
 func (conf Config) RequestXBLToken(ctx context.Context, liveToken *oauth2.Token, relyingParty string) (*XBLToken, error) {
 	httpClient, _ := contextClient(ctx)
 	var s *sisu.Session
-	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok {
+	if cache, ok := ctx.Value(tokenCacheContextKey).(*XBLTokenCache); ok && cache != nil {
 		if cache.conf != conf {
 			return nil, errors.New("auth: Config.RequestXBLToken: config mismatch")
 		}

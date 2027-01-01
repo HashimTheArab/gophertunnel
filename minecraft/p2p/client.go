@@ -257,6 +257,14 @@ func (s *Session) CloseContext(ctx context.Context) error {
 	return s.session.CloseContext(ctx)
 }
 
+// CloseLocal tears down local session state and stops RTA notifications without a remote leave.
+func (s *Session) CloseLocal() {
+	if s == nil || s.session == nil {
+		return
+	}
+	s.session.CloseLocal()
+}
+
 // handler handles events that might occur in the Session.
 type handler struct {
 	*Session
